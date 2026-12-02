@@ -1,0 +1,60 @@
+name: spiderforms
+
+services:
+  mongo:
+    image: mongo:8.0
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:?Run node scripts/setup-env.js first}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Run node scripts/setup-env.js first}
+    volumes:
+      - mongo-data:/data/db # database records
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+    # No published port: only the backend can reach the database.
+
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+    environment:
+      MONGO_URI: mongodb://${MONGO_ROOT_USER}:${MONGO_ROOT_PASSWORD}@mongo:27017/spiderforms?authSource=admin
+      JWT_SECRET: ${JWT_SECRET:?Run node scripts/setup-env.js first}
+      ADMIN_ID: ${ADMIN_ID}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      SEED_PASSWORD: ${SEED_PASSWORD}
+      TIME_ZONE: ${TIME_ZONE:-Asia/Kolkata}
+      MASTER_KEY_FILE: /run/secrets/master_key
+      UPLOAD_DIR: /data/uploads
+    secrets:
+      - master_key # kept apart from the uploads volume and the database
+    volumes:
+      - uploads:/data/uploads # encrypted documents
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5000/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:80"
+
+secrets:
+  master_key:
+    file: ./secrets/master_key.txt
+
+volumes:
+  mongo-data:
+  uploads:
