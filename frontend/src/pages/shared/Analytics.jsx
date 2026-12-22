@@ -34,13 +34,13 @@ export default function Analytics() {
                 <ChartCard title="Applications by status" rows={statusData} columns={[['name', 'Status'], ['count', 'Applications']]} empty={!totals.submitted}>
                   <StatusPie data={statusData} />
                 </ChartCard>
-                <ChartCard title="Completed applications by form" rows={completedByForm} columns={[['name', 'Form'], ['count', 'Completed']]} empty={!completedByForm.length}>
+                <ChartCard title="Completed applications by form" rows={completedByForm} columns={[['name', 'Form'], ['count', 'Completed']]} empty={!completedByForm.length} barCount={Math.min(completedByForm.length, 8)}>
                   <NamedBars data={completedByForm.slice(0, 8)} series={[['count', 'Completed', BLUE]]} />
                 </ChartCard>
-                <ChartCard title="By issuing department / office" rows={byOffice} columns={[['name', 'Office'], ['received', 'Received'], ['completed', 'Completed'], ['pendingNow', 'Pending now']]} empty={!byOffice.length}>
+                <ChartCard title="By issuing department / office" rows={byOffice} columns={[['name', 'Office'], ['received', 'Received'], ['completed', 'Completed'], ['pendingNow', 'Pending now']]} empty={!byOffice.length} barCount={byOffice.filter((o) => o.received).length}>
                   <NamedBars data={byOffice.filter((o) => o.received)} series={officeSeries} />
                 </ChartCard>
-                <ChartCard title="Waiting on each office right now" rows={byOffice} columns={[['name', 'Office'], ['pendingNow', 'Pending']]} empty={!byOffice.some((o) => o.pendingNow)}>
+                <ChartCard title="Waiting on each office right now" rows={byOffice} columns={[['name', 'Office'], ['pendingNow', 'Pending']]} empty={!byOffice.some((o) => o.pendingNow)} barCount={byOffice.filter((o) => o.pendingNow).length}>
                   <NamedBars data={byOffice.filter((o) => o.pendingNow)} series={[['pendingNow', 'Pending', BLUE]]} />
                 </ChartCard>
                 <div className="min-w-0 lg:col-span-2">

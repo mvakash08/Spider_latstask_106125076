@@ -8,7 +8,11 @@ export const ORANGE = '#eb6834';
 const AXIS = { fontSize: 12, fill: '#64748b' };
 const GRID = '#e2e8f0';
 
-export function ChartCard({ title, rows, columns, empty, children }) {
+// Bar charts grow with the number of bars, so wrapped names never overlap.
+const MIN_HEIGHT = 256;
+const BAR_ROW_HEIGHT = 52;
+
+export function ChartCard({ title, rows, columns, empty, barCount = 0, children }) {
   return (
     <section className="card min-w-0">
       <h2 className="mb-3 font-semibold">{title}</h2>
@@ -16,7 +20,7 @@ export function ChartCard({ title, rows, columns, empty, children }) {
         <p className="py-10 text-center text-sm text-slate-500">No data yet.</p>
       ) : (
         <>
-          <div className="h-64">
+          <div style={{ height: Math.max(MIN_HEIGHT, barCount * BAR_ROW_HEIGHT + 40) }}>
             <ResponsiveContainer width="100%" height="100%">{children}</ResponsiveContainer>
           </div>
           <details className="mt-3 text-sm">
@@ -57,7 +61,7 @@ export const NamedBars = ({ data, series, ...size }) => (
   <BarChart data={data} layout="vertical" margin={{ left: 8, right: 16 }} barGap={2} {...size}>
     <CartesianGrid horizontal={false} stroke={GRID} />
     <XAxis type="number" allowDecimals={false} tick={AXIS} />
-    <YAxis type="category" dataKey="name" width={120} tick={AXIS} />
+    <YAxis type="category" dataKey="name" width={150} interval={0} tick={AXIS} />
     <Tooltip cursor={{ fill: '#f1f5f9' }} />
     {series.length > 1 && <Legend formatter={(name) => <span className="text-slate-700">{name}</span>} />}
     {series.map(([key, label, color]) => (
