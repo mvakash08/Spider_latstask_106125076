@@ -2,7 +2,9 @@
 import { ROLES } from '../constants.js';
 import { Application } from '../models/Application.js';
 import { Form } from '../models/Form.js';
+import { User } from '../models/User.js';
 import { isFormAcceptingSubmissions, isStudentEligible } from '../services/access.js';
+import { FORM_TEMPLATES } from '../services/formTemplates.js';
 import { parseDeadline, parseForm } from '../services/formValidation.js';
 import { badRequest, conflict, notFound } from '../utils/httpError.js';
 import { objectId } from '../utils/input.js';
@@ -14,6 +16,23 @@ async function findOwnForm(req) {
   const form = await Form.findOne({ _id: objectId(req.params.id, 'form'), issuer: req.user._id });
   if (!form) throw notFound('Form');
   return form;
+}
+
+export async function listTemplates(req, res) {
+  const offices = await User.find({ role: ROLES.OFFICE, isActive: true }).select('_id loginId').lean();
+  const byLoginId = new Map(offices.map((o) => [o.loginId, String(o._id)]));
+  const templates = FORM_TEMPLATES.map((tpl) => ({
+    id: tpl.id,
+    category: tpl.category,
+    title: tpl.title,
+    description: tpl.description,
+    allowMultiple: tpl.allowMultiple,
+    fields: tpl.fields,
+    workflow: tpl.workflowLoginIds
+      .map((entry) => (entry === 'student_department' ? entry : byLoginId.get(entry)))
+      .filter(Boolean),
+  }));
+  res.json({ templates });
 }
 
 export async function listForms(req, res) {

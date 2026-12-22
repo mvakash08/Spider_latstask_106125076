@@ -43,6 +43,7 @@ router.delete('/offices/:id', admin, offices.removeOffice);
 router.post('/offices/:id/restore', admin, offices.restoreOffice);
 
 router.get('/forms', studentOrOffice, forms.listForms);
+router.get('/forms/templates', office, forms.listTemplates);
 router.post('/forms', office, forms.createForm);
 router.get('/forms/:id', studentOrOffice, forms.getForm);
 router.put('/forms/:id', office, forms.updateForm);

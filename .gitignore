@@ -11,3 +11,6 @@ backend/uploads/
 backend/.data/
 *.log
 *.zip
+
+# Local notes and PDFs
+/ps && guide/

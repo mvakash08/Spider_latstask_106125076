@@ -65,6 +65,7 @@ export default function OfficeForms() {
                       {form.submissionCount === 0 && (
                         <Link to={`/forms/${form._id}/edit`} className="btn-secondary">Edit</Link>
                       )}
+                      <Link to={`/forms/new?from=${form._id}`} className="btn-secondary">Duplicate</Link>
                       <button className="btn-secondary" onClick={() => setStatus(form, open ? 'closed' : 'open')}>
                         {open ? 'Close' : 'Reopen'}
                       </button>

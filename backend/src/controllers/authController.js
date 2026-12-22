@@ -1,34 +1,38 @@
-import { ROLES, ROLL_NUMBER_PATTERN, YEARS } from '../constants.js';
+import { ROLES } from '../constants.js';
 import { User } from '../models/User.js';
 import { createToken, hashPassword, publicUser, verifyPassword } from '../services/accounts.js';
+import { parseNittRollNumber } from '../services/rollNumber.js';
 import { badRequest, conflict, HttpError } from '../utils/httpError.js';
-import { objectId, password, text } from '../utils/input.js';
+import { password, text } from '../utils/input.js';
 
-// Public: only students can create their own account.
+// Public: only students can create their own account; department and year come from roll number.
 export async function signup(req, res) {
-  const rollNumber = text(req.body.rollNumber, 'Roll number', { max: 20 });
-  if (!ROLL_NUMBER_PATTERN.test(rollNumber)) throw badRequest('Roll number must be exactly 9 digits.');
+  const rollInput = text(req.body.rollNumber, 'Roll number', { max: 20 });
+  const parsed = parseNittRollNumber(rollInput);
   const name = text(req.body.name, 'Name', { min: 2, max: 80 });
   const plain = password(req.body.password);
-  const year = Number(req.body.year);
-  if (!YEARS.includes(year)) throw badRequest('Choose your academic year.');
+
+  if (await User.exists({ loginId: parsed.rollNumber })) {
+    throw conflict('An account with this roll number already exists.');
+  }
 
   const department = await User.findOne({
-    _id: objectId(req.body.department, 'department'),
     role: ROLES.OFFICE,
     officeType: 'department',
     isActive: true,
+    $or: [{ loginId: parsed.department.loginId }, { name: parsed.department.name }],
   });
-  if (!department) throw badRequest('Choose a valid department.');
-  if (await User.exists({ loginId: rollNumber })) throw conflict('An account with this roll number already exists.');
+  if (!department) {
+    throw badRequest(`Department "${parsed.department.name}" is not active yet. Contact administrator.`);
+  }
 
   const user = await User.create({
     role: ROLES.STUDENT,
-    loginId: rollNumber,
+    loginId: parsed.rollNumber,
     name,
     passwordHash: await hashPassword(plain),
     department: department._id,
-    year,
+    year: parsed.year,
   });
   await user.populate('department', 'name');
   res.status(201).json({ token: createToken(user), user: publicUser(user) });

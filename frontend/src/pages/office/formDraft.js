@@ -42,6 +42,24 @@ export function draftFromForm(form, issuerId) {
   };
 }
 
+export function draftFromTemplate(template, issuerId) {
+  const stages = template.workflow || [];
+  return {
+    title: template.title,
+    description: template.description ?? '',
+    fields: template.fields.map((f) => ({
+      ...newField(),
+      ...f,
+      optionsText: (f.options || []).join('\n'),
+    })),
+    departments: [],
+    years: [],
+    stages: stages.length === 1 && stages[0] === issuerId ? [] : stages,
+    allowMultiple: Boolean(template.allowMultiple),
+    deadline: '',
+  };
+}
+
 export const draftToPayload = (draft) => ({
   title: draft.title,
   description: draft.description,

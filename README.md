@@ -10,8 +10,8 @@ Scope: **Level 1 (core application)** and **Level 2 (security, analytics, deploy
 
 | Role | What they can do |
 |---|---|
-| Student | Sign up and log in with a roll number, see forms for their department and year, apply with files, track progress, read feedback, correct and resubmit, download results |
-| Department / Office | Build forms, choose the audience and workflow, close or reopen forms, review applications, approve / reject / request corrections, attach a result document, see analytics |
+| Student | Sign up with an NIT-T B.Tech roll number (`DDD1YYSSS`, auto-extracts department & year), see open & targeted forms, apply with files, track progress, inspect collapsible submitted answers/docs & history, correct and resubmit, download results |
+| Department / Office | Build forms from scratch, from standard NIT-T templates, or by duplicating existing forms; choose audience and workflow; close or reopen forms; review applications; approve / reject / request corrections; attach a result document; see analytics |
 | Admin | Add, remove and restore department and office accounts, see institute-wide analytics |
 
 ## Technologies
@@ -102,31 +102,37 @@ cd backend
 npm run seed
 ```
 
-### Demo accounts
+### Default accounts & predefined forms (auto-created on startup)
 
-Added only by the seed script, only into a database that has no accounts except the admin. All use the `SEED_PASSWORD` value in `.env`.
+On first startup, `ensureDefaults()` automatically creates:
+- **9 B.Tech departments**: `civil` (`101`), `chem` (`102`), `mme` (`103`), `cse` (`106`), `eee` (`107`), `ece` (`108`), `ice` (`110`), `mech` (`111`), `prod` (`114`)
+- **4 institute offices**: `academic`, `hostel`, `scholarship`, `welfare` (Dean, Students Welfare)
+- **7 open predefined NIT-T forms** (editable before first submission, or duplicable anytime): Requisition for Compensation Assessment, On-Duty (OD) Request — Individual, On-Duty (OD) Request — Group (Technical Events), Bonafide Certificate — Scholarship, Bonafide Certificate — Other Purposes, Hostel Room Change / Exchange, and Scholarship Renewal Application (2026-27).
 
-- Offices: `cse`, `ece`, `civil`, `hostel`, `scholarship`, `academic`
-- Students: roll numbers `100000001` to `100000009`
+All auto-created department/office accounts use `SEED_PASSWORD` (or `ADMIN_PASSWORD` if `SEED_PASSWORD` is unset) in `.env`.
+
+### Demo accounts (optional seed)
+
+Added by `npm run seed` only if no student accounts exist yet. All use `SEED_PASSWORD` from `.env`:
+
+- Offices & departments: `academic`, `hostel`, `scholarship`, `welfare`, `cse`, `ece`, `civil`, `chem`, `mme`, `eee`, `ice`, `mech`, `prod`
+- Students: roll numbers `106126001`, `106125002`, `108124003`, `101123004`, `107125005`, `111124006`, `102126007`, `110123008`, `114125009`
 
 Demo records are made up, but they are real database records created through the same workflow code, so analytics are computed from them exactly as from live data. Their timestamps are back-dated.
 
 ### First run without demo data
 
-1. Log in as admin and add at least one **academic department** (students need one to sign up).
-2. Log in as that department or office and create a form.
-3. Sign up as a student and apply.
+1. Sign up directly as a student using a valid 9-digit NIT-T B.Tech roll number (e.g., `106125076`) — department and year are extracted automatically, and the 7 predefined forms are already available.
+2. Or log in as `ADMIN_ID` / `ADMIN_PASSWORD` to manage departments/offices, or log in as an office (e.g., `academic`, `cse`) to create custom forms or start from a standard template.
 
 ### Tests
 
 ```powershell
 cd backend
-```
-```powershell
 npm test
 ```
 
-15 API tests run against a temporary MongoDB: roles, targeting, upload validation, encryption on disk, document access, stage order, corrections, stale decisions, analytics and account removal.
+17 API tests (`tests/api.test.js` and `tests/defaults.test.js`) run against temporary MongoDB instances: NIT-T roll-number parsing/rejections, startup defaults idempotency, templates, roles, targeting, upload validation, encryption on disk, document access, stage order, corrections, stale decisions, analytics and account removal.
 
 ## Environment variables
 
@@ -143,6 +149,7 @@ npm test
 | `PORT` | API port (local runs; the Vite proxy expects 5000) | `5000` |
 | `UPLOAD_DIR` | Encrypted files, relative to `backend/` | `uploads` |
 | `TIME_ZONE` | Day grouping in the trend chart | `Asia/Kolkata` |
+| `ACADEMIC_YEAR_START` | Optional override for academic start year (e.g. `2026`) | July-cutoff from system date |
 
 ## Architecture
 
@@ -160,13 +167,14 @@ backend/src/
   routes/       every endpoint and the role allowed to call it
   middleware/   authentication, upload limits, error handling
   controllers/  read the request, call services, send the response
-  services/     business rules: workflow, access, encryption, validation, analytics
+  services/     business rules: workflow, access, encryption, validation, analytics, rollNumber, defaults, formTemplates
   scripts/      demo data, local database runner
 frontend/src/
   api/          fetch wrapper
   context/      logged-in user
   pages/        one folder per role
   components/   reusable UI, form and application pieces
+  rollNumber.js client-side NIT-T roll decoder preview
 ```
 
 A request flows: **route → auth middleware → controller → service → model**.
@@ -209,8 +217,8 @@ Every action is appended to the application's history with who, when and remarks
 
 ## Design decisions and assumptions
 
-- Roll numbers are exactly 9 digits (change `ROLL_NUMBER_PATTERN` and the signup input if needed). Academic years are 1 to 4.
-- One account per department/office, stored in the same collection as other users with a `role`. Departments are the same accounts that students select at signup.
+- NIT-T B.Tech roll numbers follow `DDD1YYSSS` (9 digits: 3-digit department code `101`–`114`, `1` for B.Tech, 2-digit admission year `YY`, 3-digit serial). Department and current year (1–4) are extracted at signup; graduated (`YY=22` in 2026) and future batches are rejected.
+- One account per department/office, stored in the same collection as other users with a `role`. Standard departments and offices are auto-bootstrapped once on startup.
 - "Remove" deactivates an account so history stays intact. It is refused while unfinished applications or open forms depend on it.
 - A student can have one application *in progress* per form unless the form allows several. After completion or rejection they may apply again.
 - Questions and workflow are locked after the first submission. Status and deadline can still change.
@@ -244,7 +252,7 @@ Every action is appended to the application's history with who, when and remarks
 
 | Item | Status |
 |---|---|
-| Backend API tests (15) | Passed |
+| Backend API tests (17) | Passed |
 | Frontend production build | Passed |
-| Browser walkthrough of all three roles, desktop and 375px phone width | Done, using the Vite dev server |
+| Browser walkthrough of all three roles, desktop and 375px phone width | Done on initial release (screenshots in `docs/screenshots`) |
 | Docker Compose on Windows 11 (Docker 29): build, health checks, demo seed, 4.9 MB upload through nginx, encrypted files on the volume, access refusal, data intact after `down` and `up` | Passed |

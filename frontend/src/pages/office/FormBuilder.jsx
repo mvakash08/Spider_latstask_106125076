@@ -1,6 +1,6 @@
 // Create or edit a form: questions, audience and workflow.
 import { useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../../api/client.js';
 import FieldEditor from '../../components/forms/FieldEditor.jsx';
 import WorkflowEditor from '../../components/forms/WorkflowEditor.jsx';
@@ -8,35 +8,53 @@ import { Alert, Loadable, PageHeader } from '../../components/ui/Feedback.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useFetch } from '../../hooks/useFetch.js';
 import { YEARS } from '../../utils.js';
-import { draftFromForm, draftToPayload, emptyDraft, newField } from './formDraft.js';
+import { draftFromForm, draftFromTemplate, draftToPayload, emptyDraft, newField } from './formDraft.js';
 
 // Loads what the builder needs, then renders it.
 export default function FormBuilder() {
   const { id } = useParams();
+  const [searchParams] = useSearchParams();
+  const cloneId = !id ? searchParams.get('from') : null;
+  const sourceId = id || cloneId;
+
   const { user } = useAuth();
   const directory = useFetch('/offices/directory');
-  const existing = useFetch(id ? `/forms/${id}` : '/health');
+  const templates = useFetch(!id ? '/forms/templates' : '/health');
+  const existing = useFetch(sourceId ? `/forms/${sourceId}` : '/health');
 
   return (
     <Loadable state={directory}>
       {({ offices }) => (
-        <Loadable state={existing}>
-          {(data) =>
-            data.hasSubmissions ? (
-              <Alert type="info">This form already has submissions, so its questions and workflow are locked.</Alert>
-            ) : (
-              <Builder id={id} offices={offices} issuerId={user.id} initial={id ? draftFromForm(data.form, user.id) : emptyDraft()} />
-            )
-          }
+        <Loadable state={templates}>
+          {(tplData) => (
+            <Loadable state={existing}>
+              {(data) =>
+                id && data.hasSubmissions ? (
+                  <Alert type="info">
+                    This form already has submissions, so its questions and workflow are locked. You can duplicate it from Issued forms to create an editable copy.
+                  </Alert>
+                ) : (
+                  <Builder
+                    id={id}
+                    offices={offices}
+                    templates={tplData.templates || []}
+                    issuerId={user.id}
+                    initial={sourceId ? draftFromForm(data.form, user.id) : emptyDraft()}
+                  />
+                )
+              }
+            </Loadable>
+          )}
         </Loadable>
       )}
     </Loadable>
   );
 }
 
-function Builder({ id, offices, issuerId, initial }) {
+function Builder({ id, offices, templates, issuerId, initial }) {
   const navigate = useNavigate();
   const [draft, setDraft] = useState(initial);
+  const [selectedTemplate, setSelectedTemplate] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const set = (patch) => setDraft((d) => ({ ...d, ...patch }));
@@ -48,6 +66,12 @@ function Builder({ id, offices, issuerId, initial }) {
     const next = [...draft.fields];
     [next[index], next[index + step]] = [next[index + step], next[index]];
     setFields(next);
+  };
+
+  const applyTemplate = (templateId) => {
+    setSelectedTemplate(templateId);
+    const tpl = templates.find((t) => t.id === templateId);
+    if (tpl) setDraft(draftFromTemplate(tpl, issuerId));
   };
 
   const submit = async (event) => {
@@ -67,6 +91,28 @@ function Builder({ id, offices, issuerId, initial }) {
   return (
     <form onSubmit={submit} className="max-w-3xl space-y-5">
       <PageHeader title={id ? 'Edit form' : 'Create a form'} subtitle="Students see it as soon as you issue it." />
+
+      {!id && templates.length > 0 && (
+        <section className="card space-y-2">
+          <label className="label" htmlFor="form-template">Start from a standard NIT-T template (optional)</label>
+          <select
+            id="form-template"
+            className="input"
+            value={selectedTemplate}
+            onChange={(e) => applyTemplate(e.target.value)}
+          >
+            <option value="">Blank form (build from scratch)</option>
+            {templates.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.category}: {t.title}
+              </option>
+            ))}
+          </select>
+          <p className="text-xs text-slate-500">
+            Pre-fills the essential fields and standard approval flow so formats stay uniform across offices. You can still edit any question below.
+          </p>
+        </section>
+      )}
 
       <section className="card space-y-3">
         <h2 className="font-semibold">1. Details</h2>

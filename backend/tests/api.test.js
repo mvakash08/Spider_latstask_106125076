@@ -11,12 +11,14 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 const uploadDir = await fs.mkdtemp(path.join(os.tmpdir(), 'spiderforms-test-'));
 Object.assign(process.env, {
   NODE_ENV: 'test',
+  ACADEMIC_YEAR_START: '2026',
   JWT_SECRET: crypto.randomBytes(32).toString('hex'),
   MASTER_KEY: crypto.randomBytes(32).toString('hex'),
   MASTER_KEY_FILE: '',
   UPLOAD_DIR: uploadDir,
   ADMIN_ID: 'admin',
   ADMIN_PASSWORD: crypto.randomBytes(12).toString('hex'),
+  SEED_PASSWORD: crypto.randomBytes(12).toString('hex'),
 });
 const PASSWORD = crypto.randomBytes(12).toString('hex');
 const PDF = Buffer.from('%PDF-1.4\nCONFIDENTIAL-MARKER\n%%EOF');
@@ -90,18 +92,38 @@ describe('accounts and roles', () => {
     assert.equal(dup.status, 409);
   });
 
-  test('students sign up with a roll number', async () => {
-    const signup = (rollNumber, department, year) =>
-      api('POST', '/auth/signup', { json: { name: 'Test Student', rollNumber, department, year, password: PASSWORD } });
-    assert.equal((await signup('12345', ids.cse, 2)).status, 400);
-    assert.equal((await signup('106100001', ids.hostel, 2)).status, 400);
-    const first = await signup('106100001', ids.cse, 2);
+  test('students sign up with a valid NIT-T roll number (auto-extracts dept and year)', async () => {
+    const signup = (rollNumber) =>
+      api('POST', '/auth/signup', { json: { name: 'Test Student', rollNumber, password: PASSWORD } });
+    assert.equal((await signup('12345')).status, 400);
+    assert.equal((await signup('106225001')).status, 400); // 4th digit must be 1
+    assert.equal((await signup('999125001')).status, 400); // unknown dept code
+    assert.equal((await signup('106122001')).status, 400); // graduated in 2026
+    assert.equal((await signup('106127001')).status, 400); // future admission year
+
+    const first = await signup('106125001');
     assert.equal(first.status, 201);
     assert.equal(first.body.user.role, 'student');
+    assert.equal(first.body.user.year, 2);
+    assert.equal(first.body.user.department, 'Computer Science');
     assert.equal(first.body.user.passwordHash, undefined);
     tokens.alice = first.body.token;
-    tokens.bob = (await signup('103100002', ids.civil, 1)).body.token;
-    assert.equal((await signup('106100001', ids.cse, 2)).status, 409);
+
+    const second = await signup('101126002');
+    assert.equal(second.status, 201);
+    assert.equal(second.body.user.year, 1);
+    assert.equal(second.body.user.department, 'Civil Engineering');
+    tokens.bob = second.body.token;
+
+    assert.equal((await signup('106125001')).status, 409);
+  });
+
+  test('form templates are available to offices only', async () => {
+    assert.equal((await api('GET', '/forms/templates', { token: tokens.alice })).status, 403);
+    const res = await api('GET', '/forms/templates', { token: tokens.scholarship });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.templates.length, 7);
+    assert.ok(res.body.templates.some((t) => t.id === 'exam_compensation'));
   });
 
   test('role and token checks', async () => {

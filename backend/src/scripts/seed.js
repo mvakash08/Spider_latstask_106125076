@@ -1,6 +1,7 @@
 // OPTIONAL DEMO DATA. Everything created here is made up. Accounts, forms and
 // applications are real database records built with the same workflow code as the
 // app, with past timestamps so the dashboard and charts have something to show.
+import mongoose from 'mongoose';
 import { connectDatabase } from '../config/db.js';
 import { env } from '../config/env.js';
 import { ROLES } from '../constants.js';
@@ -8,81 +9,54 @@ import { Application } from '../models/Application.js';
 import { Form } from '../models/Form.js';
 import { User } from '../models/User.js';
 import { ensureAdmin, hashPassword } from '../services/accounts.js';
+import { ensureDefaults } from '../services/defaults.js';
 import { saveDocument } from '../services/documentService.js';
+import { parseNittRollNumber } from '../services/rollNumber.js';
 import { applyDecision, buildStages, recordSubmission } from '../services/workflow.js';
-import mongoose from 'mongoose';
 
 const HOUR = 3600 * 1000;
 const DEMO_PDF = Buffer.from('%PDF-1.4\n% SpiderForms demo document (not a real record)\n%%EOF\n');
 
-async function createAccounts(passwordHash) {
-  const office = (loginId, name, officeType) => User.create({ role: ROLES.OFFICE, loginId, name, officeType, passwordHash });
-  const offices = {
-    cse: await office('cse', 'Computer Science and Engineering', 'department'),
-    ece: await office('ece', 'Electronics and Communication', 'department'),
-    civil: await office('civil', 'Civil Engineering', 'department'),
-    hostel: await office('hostel', 'Hostel Office', 'office'),
-    scholarship: await office('scholarship', 'Scholarship Office', 'office'),
-    academic: await office('academic', 'Academic Office', 'office'),
-  };
+const DEMO_ROLLS = [
+  '106126001',
+  '106125002',
+  '108124003',
+  '101123004',
+  '107125005',
+  '111124006',
+  '102126007',
+  '110123008',
+  '114125009',
+];
 
-  const departments = [offices.cse, offices.ece, offices.civil];
+async function createDemoStudents(passwordHash) {
+  const depts = await User.find({ role: ROLES.OFFICE, officeType: 'department', isActive: true }).lean();
+  const byLogin = new Map(depts.map((d) => [d.loginId, d._id]));
+
   const students = [];
-  for (let i = 0; i < 9; i += 1) {
+  for (const [i, roll] of DEMO_ROLLS.entries()) {
+    const parsed = parseNittRollNumber(roll);
+    const deptId = byLogin.get(parsed.department.loginId);
+    if (!deptId) continue;
     students.push(
       await User.create({
         role: ROLES.STUDENT,
-        loginId: String(100000001 + i),
+        loginId: parsed.rollNumber,
         name: `Demo Student ${i + 1}`,
-        department: departments[i % 3]._id,
-        year: (i % 4) + 1,
+        department: deptId,
+        year: parsed.year,
         passwordHash,
       })
     );
   }
-  return { offices, students };
+  return students;
 }
 
-const field = (key, label, type, extra = {}) => ({ key, label, type, required: true, options: [], ...extra });
-
-async function createForms(offices) {
-  const office = (o) => ({ type: 'office', office: o._id });
-  const ownDepartment = { type: 'student_department' };
-
-  return Form.create([
-    {
-      title: 'On-Duty (OD) Request',
-      description: 'Request on-duty attendance for an institute event.',
-      issuer: offices.academic._id,
-      fields: [field('event', 'Event name', 'short_text'), field('date', 'Event date', 'date'), field('proof', 'Invitation or registration proof', 'file')],
-      workflow: [ownDepartment, office(offices.academic)],
-      allowMultiple: true,
-    },
-    {
-      title: 'Bonafide Certificate',
-      description: 'Certificate confirming that you are a student of the institute.',
-      issuer: offices.scholarship._id,
-      fields: [field('purpose', 'Purpose', 'select', { options: ['Bank loan', 'Passport', 'Scholarship'] }), field('id', 'Institute ID card', 'file')],
-      workflow: [ownDepartment, office(offices.hostel), office(offices.scholarship)],
-    },
-    {
-      title: 'Hostel Room Change',
-      issuer: offices.hostel._id,
-      fields: [field('room', 'Current room number', 'short_text'), field('reason', 'Reason', 'long_text')],
-      workflow: [office(offices.hostel)],
-    },
-    {
-      title: 'Exam Compensation',
-      description: 'For students who missed an examination.',
-      issuer: offices.academic._id,
-      fields: [field('course', 'Course code', 'short_text'), field('why', 'Reason for absence', 'radio', { options: ['Medical', 'Institute duty', 'Other'] })],
-      workflow: [ownDepartment, office(offices.academic)],
-      audience: { departments: [offices.cse._id, offices.ece._id], years: [] },
-    },
-  ]);
-}
-
-const SAMPLE_VALUES = { short_text: 'Demo entry', long_text: 'Made-up reason for the demonstration.' };
+const SAMPLE_VALUES = {
+  short_text: 'Demo entry',
+  long_text: 'Made-up details for the demonstration.',
+  number: '2',
+};
 
 // Creates one application "daysAgo" days ago and applies the listed decisions in order.
 async function createApplication({ form, student, daysAgo, decisions }) {
@@ -93,7 +67,10 @@ async function createApplication({ form, student, daysAgo, decisions }) {
       fieldKey: f.key,
       label: f.label,
       type: f.type,
-      value: f.options[0] ?? (f.type === 'date' ? at.toISOString().slice(0, 10) : SAMPLE_VALUES[f.type]),
+      value:
+        f.type === 'checkbox'
+          ? [f.options[0]]
+          : f.options[0] ?? (f.type === 'date' ? at.toISOString().slice(0, 10) : SAMPLE_VALUES[f.type]),
     }));
 
   const application = new Application({
@@ -110,7 +87,6 @@ async function createApplication({ form, student, daysAgo, decisions }) {
 
   for (const [index, decision] of decisions.entries()) {
     if (application.status !== 'in_review') break;
-    // Each decision comes a few hours after the previous step, never in the future.
     at = new Date(Math.min(Date.now(), at.getTime() + (5 + ((daysAgo + index * 7) % 30)) * HOUR));
     const actor = await User.findById(application.stages[application.currentStage].office);
     const remarks = decision === 'approve' ? '' : decision === 'reject' ? 'Details do not match our records.' : 'Please give more detail.';
@@ -131,14 +107,19 @@ async function seed() {
   await connectDatabase(env.mongoUri);
   await Application.init();
   await ensureAdmin();
+  await ensureDefaults();
 
-  if (await User.exists({ role: { $ne: ROLES.ADMIN } })) {
-    console.log('The database already has accounts, so no demo data was added.');
+  if (await User.exists({ role: ROLES.STUDENT })) {
+    console.log('The database already has student accounts, so no demo data was added.');
     return;
   }
 
-  const { offices, students } = await createAccounts(await hashPassword(env.seedPassword));
-  const forms = await createForms(offices);
+  const students = await createDemoStudents(await hashPassword(env.seedPassword));
+  const forms = await Form.find({ status: 'open' });
+  if (forms.length === 0) {
+    console.log('No forms available to create demo applications.');
+    return;
+  }
 
   const outcomes = [
     ['approve', 'approve', 'approve'],
@@ -161,9 +142,8 @@ async function seed() {
     created += 1;
   }
 
-  console.log(`Demo data added: 6 departments/offices, 9 students, ${forms.length} forms, ${created} applications.`);
-  console.log('Office login IDs: cse, ece, civil, hostel, scholarship, academic');
-  console.log('Student roll numbers: 100000001 to 100000009');
+  console.log(`Demo data added: ${students.length} students, ${created} applications across ${forms.length} forms.`);
+  console.log(`Student roll numbers: ${DEMO_ROLLS.join(', ')}`);
   console.log('Password for all demo accounts: the SEED_PASSWORD value in your .env file.');
 }
 
