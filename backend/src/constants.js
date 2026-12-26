@@ -5,6 +5,14 @@ export const YEARS = [1, 2, 3, 4];
 export const FIELD_TYPES = ['short_text', 'long_text', 'number', 'date', 'select', 'radio', 'checkbox', 'file'];
 export const CHOICE_TYPES = ['select', 'radio', 'checkbox'];
 export const STAGE_TYPES = ['office', 'student_department'];
+export const NODE_KINDS = ['start', 'end', 'office', 'student_department'];
+export const START_NODE_ID = 'start';
+export const END_NODE_ID = 'end';
+export const CONDITION_FIELDS = ['year', 'department'];
+export const CONDITION_OPS = ['in', 'not_in'];
+export const CONDITION_MATCH_MODES = ['all', 'any'];
+export const DEFAULT_EDGE_COLOR = '#64748b';
+export const CONDITION_COLORS = ['#4f46e5', '#0891b2', '#d97706', '#be185d', '#059669', '#7c3aed', '#ea580c', '#0284c7'];
 
 export const APPLICATION_STATUS = {
   IN_REVIEW: 'in_review',
@@ -12,7 +20,7 @@ export const APPLICATION_STATUS = {
   REJECTED: 'rejected',
   COMPLETED: 'completed',
 };
-export const STAGE_STATUS = ['waiting', 'pending', 'approved', 'rejected', 'correction_requested'];
+export const STAGE_STATUS = ['waiting', 'pending', 'approved', 'rejected', 'correction_requested', 'skipped', 'cancelled'];
 export const DECISIONS = ['approve', 'reject', 'request_correction'];
 
 export const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5 MB

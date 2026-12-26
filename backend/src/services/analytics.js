@@ -22,14 +22,16 @@ function buildTrend(applications) {
   });
 }
 
-// Per office: applications on forms it issued, and how many are waiting on it right now.
+// Per office: applications on forms it issued, and how many are waiting on it right now (supports parallel pending nodes).
 function buildOfficeStats(applications, offices) {
   return offices
     .map((office) => {
       const id = String(office._id);
       const issued = applications.filter((a) => String(a.issuer) === id);
       const waiting = applications.filter(
-        (a) => a.status === STATUS.IN_REVIEW && String(a.stages[a.currentStage].office) === id
+        (a) =>
+          a.status === STATUS.IN_REVIEW &&
+          (a.stages || []).some((s) => s.status === 'pending' && String(s.office) === id)
       );
       return {
         name: office.name,
@@ -42,12 +44,19 @@ function buildOfficeStats(applications, offices) {
 }
 
 export async function getAnalytics(user) {
-  // Admins see everything; an office sees applications it issued or takes part in.
+  // Admins see everything; an office sees applications it issued or actively participates in (skipped routes excluded).
   const isOffice = user.role === ROLES.OFFICE;
-  const filter = isOffice ? { $or: [{ issuer: user._id }, { 'stages.office': user._id }] } : {};
+  const filter = isOffice
+    ? {
+        $or: [
+          { issuer: user._id },
+          { stages: { $elemMatch: { office: user._id, status: { $ne: 'skipped' } } } },
+        ],
+      }
+    : {};
 
   const applications = await Application.find(filter)
-    .select('formTitle issuer status stages currentStage submittedAt completedAt')
+    .select('formTitle issuer status stages submittedAt completedAt')
     .lean();
   const offices = await User.find(isOffice ? { _id: user._id } : { role: ROLES.OFFICE })
     .sort('name')

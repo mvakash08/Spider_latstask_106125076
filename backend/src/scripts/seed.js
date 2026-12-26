@@ -12,7 +12,7 @@ import { ensureAdmin, hashPassword } from '../services/accounts.js';
 import { ensureDefaults } from '../services/defaults.js';
 import { saveDocument } from '../services/documentService.js';
 import { parseNittRollNumber } from '../services/rollNumber.js';
-import { applyDecision, buildStages, recordSubmission } from '../services/workflow.js';
+import { applyDecision, buildApplicationWorkflow, recordSubmission } from '../services/workflow.js';
 
 const HOUR = 3600 * 1000;
 const DEMO_PDF = Buffer.from('%PDF-1.4\n% SpiderForms demo document (not a real record)\n%%EOF\n');
@@ -73,13 +73,15 @@ async function createApplication({ form, student, daysAgo, decisions }) {
           : f.options[0] ?? (f.type === 'date' ? at.toISOString().slice(0, 10) : SAMPLE_VALUES[f.type]),
     }));
 
+  const { stages, edges } = await buildApplicationWorkflow(form, student);
   const application = new Application({
     form: form._id,
     formTitle: form.title,
     issuer: form.issuer,
     student: student._id,
     answers,
-    stages: await buildStages(form, student),
+    stages,
+    edges,
     activeKey: form.allowMultiple ? undefined : `${form._id}:${student._id}`,
     submittedAt: at,
   });
@@ -87,10 +89,12 @@ async function createApplication({ form, student, daysAgo, decisions }) {
 
   for (const [index, decision] of decisions.entries()) {
     if (application.status !== 'in_review') break;
+    const pending = application.stages.find((s) => s.status === 'pending');
+    if (!pending) break;
     at = new Date(Math.min(Date.now(), at.getTime() + (5 + ((daysAgo + index * 7) % 30)) * HOUR));
-    const actor = await User.findById(application.stages[application.currentStage].office);
+    const actor = await User.findById(pending.office);
     const remarks = decision === 'approve' ? '' : decision === 'reject' ? 'Details do not match our records.' : 'Please give more detail.';
-    applyDecision(application, { decision, remarks, actorName: actor.name, at });
+    applyDecision(application, { decision, remarks, actorName: actor.name, nodeId: pending.nodeId, officeId: pending.office, at });
   }
 
   for (const f of form.fields.filter((x) => x.type === 'file')) {

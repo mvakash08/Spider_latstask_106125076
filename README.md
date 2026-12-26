@@ -4,7 +4,7 @@
 
 A web portal where institute departments and offices issue digital forms, students apply and upload documents, and each application moves through a configurable approval workflow.
 
-Scope: **Level 1 (core application)** and **Level 2 (security, analytics, deployment)** of the SpiderForms task. Level 3 (conditional, graph-based routing) is not implemented.
+Scope: **Level 1 (core application)**, **Level 2 (security, analytics, deployment)**, and **Level 3 (DAG workflows & conditional routing)** of the SpiderForms task.
 
 ## Features
 
@@ -18,7 +18,7 @@ Scope: **Level 1 (core application)** and **Level 2 (security, analytics, deploy
 
 | Layer | Choice |
 |---|---|
-| Frontend | React 19, Vite, React Router, Tailwind CSS 4, Recharts |
+| Frontend | React 19, Vite, React Router, Tailwind CSS 4, React Flow (`@xyflow/react`), Recharts |
 | Backend | Node.js 24, Express 5, Mongoose, Multer |
 | Database | MongoDB 8 |
 | Security | JWT, bcrypt, AES-256-GCM, Helmet, rate limiting |
@@ -107,7 +107,11 @@ npm run seed
 On first startup, `ensureDefaults()` automatically creates:
 - **9 B.Tech departments**: `civil` (`101`), `chem` (`102`), `mme` (`103`), `cse` (`106`), `eee` (`107`), `ece` (`108`), `ice` (`110`), `mech` (`111`), `prod` (`114`)
 - **4 institute offices**: `academic`, `hostel`, `scholarship`, `welfare` (Dean, Students Welfare)
-- **7 open predefined NIT-T forms** (editable before first submission, or duplicable anytime): Requisition for Compensation Assessment, On-Duty (OD) Request — Individual, On-Duty (OD) Request — Group (Technical Events), Bonafide Certificate — Scholarship, Bonafide Certificate — Other Purposes, Hostel Room Change / Exchange, and Scholarship Renewal Application (2026-27).
+- **10 open predefined NIT-T forms** (editable before first submission, or duplicable anytime):
+  - **Standard linear forms (7):** Requisition for Compensation Assessment, On-Duty (OD) Request — Individual, On-Duty (OD) Request — Group (Technical Events), Bonafide Certificate — Scholarship, Bonafide Certificate — Other Purposes, Hostel Room Change / Exchange, and Scholarship Renewal Application (2026-27).
+  - **Level 3 conditional / parallel DAG forms (3):** Hostel Vacation / Leave Form (`Year 1`: Dept → Hostel; `Years 2–4`: Hostel directly), Off-Campus Workshop & Late Event Approval (parallel fan-out to Dean SW + conditional Hostel for Years 1–2, AND-join at Academic Office), and Core Lab Equipment & Safety Access (department-conditional Dean SW safety review for Civil/Chem/MME/Mech/Prod).
+
+Legacy linear form arrays in existing databases are automatically migrated to DAG format on startup via `ensureDefaults()`, and the 3 Level 3 forms are added once via the `defaults_v2_dag` flag.
 
 All auto-created department/office accounts use `SEED_PASSWORD` (or `ADMIN_PASSWORD` if `SEED_PASSWORD` is unset) in `.env`.
 
@@ -122,7 +126,7 @@ Demo records are made up, but they are real database records created through the
 
 ### First run without demo data
 
-1. Sign up directly as a student using a valid 9-digit NIT-T B.Tech roll number (e.g., `106125076`) — department and year are extracted automatically, and the 7 predefined forms are already available.
+1. Sign up directly as a student using a valid 9-digit NIT-T B.Tech roll number (e.g., `106125076`) — department and year are extracted automatically, and the 10 predefined forms (including 3 Level 3 DAG examples) are already available.
 2. Or log in as `ADMIN_ID` / `ADMIN_PASSWORD` to manage departments/offices, or log in as an office (e.g., `academic`, `cse`) to create custom forms or start from a standard template.
 
 ### Tests
@@ -132,7 +136,7 @@ cd backend
 npm test
 ```
 
-17 API tests (`tests/api.test.js` and `tests/defaults.test.js`) run against temporary MongoDB instances: NIT-T roll-number parsing/rejections, startup defaults idempotency, templates, roles, targeting, upload validation, encryption on disk, document access, stage order, corrections, stale decisions, analytics and account removal.
+29 tests (`tests/api.test.js`, `tests/defaults.test.js`, and `tests/workflow.test.js`) run against pure modules and temporary MongoDB instances: NIT-T roll-number parsing/rejections, startup defaults & legacy linear-to-DAG migration, templates, roles, targeting, upload validation, encryption on disk, document access, DAG condition evaluation & colors, Kahn's cycle detection, orphan/dead-end & per-cohort completeness checks, Hostel Vacation conditional routing (Year 1 vs Year 2 privacy), parallel diamond fan-out + AND-join, correction pausing pending siblings without resetting approved branches, rejection cancelling remaining branches, stale decisions (including parallel final-approval race), analytics and account removal.
 
 ## Environment variables
 
@@ -167,13 +171,14 @@ backend/src/
   routes/       every endpoint and the role allowed to call it
   middleware/   authentication, upload limits, error handling
   controllers/  read the request, call services, send the response
-  services/     business rules: workflow, access, encryption, validation, analytics, rollNumber, defaults, formTemplates
+  services/     business rules: workflow, workflowGraph, workflowCondition, access, encryption, validation, analytics, rollNumber, defaults, formTemplates
   scripts/      demo data, local database runner
 frontend/src/
   api/          fetch wrapper
   context/      logged-in user
   pages/        one folder per role
-  components/   reusable UI, form and application pieces
+  components/   reusable UI, form/DAG builder (WorkflowEditor, WorkflowNodes) and application pieces (ProgressTracker)
+  workflowGraph.js client-side DAG layout, condition colors, simulator and live validation
   rollNumber.js client-side NIT-T roll decoder preview
 ```
 
@@ -181,21 +186,26 @@ A request flows: **route → auth middleware → controller → service → mode
 
 Good places to start reading: `routes/index.js`, `services/workflow.js`, `services/access.js`, `services/encryption.js`.
 
-## Workflow
+## Workflow (DAG Engine)
 
-A form stores an ordered list of stages. A stage is a specific office or "the student's own department". An empty list means **direct processing** by the issuing office.
+A form stores a **Directed Acyclic Graph (DAG)** of approval stages (`nodes` + directed `edges`), built interactively on a React Flow canvas. Nodes are `start`, `end`, a specific office, or `"student_department"`. Directed edges represent dependencies and carry either `"Always"` or safe structured JSON conditions over `year` (`1–4`) and `department` (`in` / `not_in`, `all` / `any`, never `eval()`).
 
-At submission the stages are resolved to real offices and **copied into the application**.
+Before a form is saved or published (live in the builder **and** enforced server-side):
+- **Cycle detection** (Kahn's algorithm with bidirectional peeling to highlight only the true cycle core)
+- **Reachability checks** (every node reachable from `start` and able to reach `end`)
+- **Per-cohort completeness verification** (simulates every distinct eligible `(year, department)` group so no student cohort is stranded or hits a dead end)
 
-```
-submit ──> in_review (stage 1) ──approve──> in_review (next stage) ── ... ──approve (last)──> completed
-                │      ▲
-                │      └── student resubmits (same stage)
-                ├── request correction ──> correction_requested
-                └── reject ──> rejected (final)
-```
+At submission, the active subgraph for the student's immutable `(year, department)` is resolved and **copied into the application** (`stages` + `edges`). Untaken branches are marked `skipped` (and hidden from skipped offices). Active joins use **AND-join** semantics: a node unlocks once all of its *active* incoming dependencies are `approved`. Multiple parallel nodes can be `pending` simultaneously.
 
-Every action is appended to the application's history with who, when and remarks. A resubmission also keeps the previous answers and marks replaced files instead of deleting them.
+- **Corrections:** already-approved nodes stay `approved`; downstream `waiting` nodes remain paused; the application flips to `correction_requested` so pending sibling branches cannot approve stale edits until the student resubmits.
+- **Rejections:** application immediately becomes `rejected` and all remaining `pending`/`waiting` nodes become `cancelled`.
+- **Completion:** only the approval that leaves zero `pending`/`waiting` stages completes the application and may attach an optional result document.
+
+Example — **Hostel Vacation / Leave Form**:
+- Year 1 student: `Start → Student's Department → Hostel Office → Completed`
+- Year 2–4 student: `Start → Hostel Office → Completed` (`Student's Department` is `skipped`)
+
+Every action is appended to the application's history with who, when, stage node ID, and remarks. A resubmission keeps previous answers and marks replaced files instead of deleting them.
 
 ## Security
 
@@ -224,7 +234,9 @@ Every action is appended to the application's history with who, when and remarks
 - Questions and workflow are locked after the first submission. Status and deadline can still change.
 - Closing a form or passing its deadline stops new applications, not corrections to existing ones.
 - Only the final stage can attach a result document.
-- Stages are stored as a list, which keeps Level 1 simple. Level 3 would replace the list with nodes and edges, mainly in `buildStages` and `applyDecision`.
+- Stages and conditional edges are stored as a DAG (`workflow.nodes` + `workflow.edges`) and snapshotted onto each application (`stages` + `edges`) so in-flight applications stay isolated from later edits or office removals.
+- Conditions inspect student `year` and `department` only (immutable account fields), so resubmitting corrected answers never changes an application's route.
+- Joins use AND-join semantics over *active* incoming edges (conditional bypass paths like Hostel Vacation mark the untaken branch `skipped` so downstream nodes never stall).
 
 ## Edge cases handled
 
@@ -252,7 +264,7 @@ Every action is appended to the application's history with who, when and remarks
 
 | Item | Status |
 |---|---|
-| Backend API tests (17) | Passed |
+| Backend tests (29: API + defaults migration + DAG unit tests) | Passed |
 | Frontend production build | Passed |
 | Browser walkthrough of all three roles, desktop and 375px phone width | Done on initial release (screenshots in `docs/screenshots`) |
 | Docker Compose on Windows 11 (Docker 29): build, health checks, demo seed, 4.9 MB upload through nginx, encrypted files on the volume, access refusal, data intact after `down` and `up` | Passed |

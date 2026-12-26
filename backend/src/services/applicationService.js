@@ -4,7 +4,7 @@ import { Document } from '../models/Document.js';
 import { conflict } from '../utils/httpError.js';
 import { validateSubmission } from './answerValidation.js';
 import { removeDocuments, saveDocument } from './documentService.js';
-import { applyResubmission, buildStages, recordSubmission } from './workflow.js';
+import { applyResubmission, buildApplicationWorkflow, recordSubmission } from './workflow.js';
 
 // Saves the files first; if saving the application then fails, they are removed again.
 async function saveWithDocuments(application, files) {
@@ -22,13 +22,15 @@ async function saveWithDocuments(application, files) {
 
 export async function submitApplication({ form, student, rawAnswers, uploaded }) {
   const { answers, files } = validateSubmission(form, rawAnswers, uploaded);
+  const { stages, edges } = await buildApplicationWorkflow(form, student);
   const application = new Application({
     form: form._id,
     formTitle: form.title,
     issuer: form.issuer,
     student: student._id,
     answers,
-    stages: await buildStages(form, student),
+    stages,
+    edges,
     activeKey: form.allowMultiple ? undefined : `${form._id}:${student._id}`,
   });
   recordSubmission(application, student.name);

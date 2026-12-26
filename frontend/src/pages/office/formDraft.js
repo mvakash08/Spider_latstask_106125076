@@ -1,5 +1,6 @@
-// Converts between the builder's editable state and the API's form format.
+// Converts between the builder's editable state and the API's form format (DAG workflows).
 import { CHOICE_TYPES } from '../../utils.js';
+import { directWorkflow, normalizeWorkflow } from '../../workflowGraph.js';
 
 export const newField = () => ({
   id: crypto.randomUUID?.() ?? String(Math.random()), // React list key only
@@ -10,13 +11,13 @@ export const newField = () => ({
   optionsText: '',
 });
 
-export const emptyDraft = () => ({
+export const emptyDraft = (issuerId) => ({
   title: '',
   description: '',
   fields: [newField()],
   departments: [],
   years: [],
-  stages: [],
+  workflow: directWorkflow(issuerId),
   allowMultiple: false,
   deadline: '',
 });
@@ -29,21 +30,19 @@ const toLocalInput = (iso) => {
 };
 
 export function draftFromForm(form, issuerId) {
-  const stages = form.workflow.map((s) => (s.type === 'student_department' ? s.type : s.office._id));
   return {
     title: form.title,
     description: form.description ?? '',
     fields: form.fields.map((f) => ({ ...newField(), ...f, optionsText: f.options.join('\n') })),
     departments: form.audience.departments,
     years: form.audience.years,
-    stages: stages.length === 1 && stages[0] === issuerId ? [] : stages,
+    workflow: normalizeWorkflow(form.workflow, issuerId),
     allowMultiple: form.allowMultiple,
     deadline: toLocalInput(form.deadline),
   };
 }
 
 export function draftFromTemplate(template, issuerId) {
-  const stages = template.workflow || [];
   return {
     title: template.title,
     description: template.description ?? '',
@@ -54,7 +53,7 @@ export function draftFromTemplate(template, issuerId) {
     })),
     departments: [],
     years: [],
-    stages: stages.length === 1 && stages[0] === issuerId ? [] : stages,
+    workflow: normalizeWorkflow(template.workflow, issuerId),
     allowMultiple: Boolean(template.allowMultiple),
     deadline: '',
   };
@@ -71,7 +70,20 @@ export const draftToPayload = (draft) => ({
     options: CHOICE_TYPES.includes(f.type) ? f.optionsText.split('\n').map((o) => o.trim()).filter(Boolean) : [],
   })),
   audience: { departments: draft.departments, years: draft.years },
-  workflow: draft.stages.map((s) => (s === 'student_department' ? { type: s } : { type: 'office', office: s })),
+  workflow: {
+    nodes: draft.workflow.nodes.map((n) => ({
+      id: n.id,
+      kind: n.kind,
+      ...(n.kind === 'office' ? { office: n.office } : {}),
+      position: n.position ?? { x: 0, y: 0 },
+    })),
+    edges: draft.workflow.edges.map((e) => ({
+      id: e.id,
+      from: e.from,
+      to: e.to,
+      condition: e.condition && Array.isArray(e.condition.rules) && e.condition.rules.length > 0 ? e.condition : null,
+    })),
+  },
   allowMultiple: draft.allowMultiple,
   deadline: draft.deadline ? new Date(draft.deadline).toISOString() : null,
 });

@@ -1,8 +1,8 @@
-// A form: its questions, who may fill it, and the workflow its applications follow.
+// A form: its questions, who may fill it, and the DAG workflow its applications follow.
 import mongoose from 'mongoose';
-import { FIELD_TYPES, STAGE_TYPES } from '../constants.js';
+import { CONDITION_FIELDS, CONDITION_MATCH_MODES, CONDITION_OPS, FIELD_TYPES, NODE_KINDS } from '../constants.js';
 
-const { ObjectId } = mongoose.Schema.Types;
+const { ObjectId, Mixed } = mongoose.Schema.Types;
 
 const fieldSchema = new mongoose.Schema(
   {
@@ -16,10 +16,50 @@ const fieldSchema = new mongoose.Schema(
   { _id: false }
 );
 
-const stageSchema = new mongoose.Schema(
+const conditionRuleSchema = new mongoose.Schema(
   {
-    type: { type: String, enum: STAGE_TYPES, required: true },
-    office: { type: ObjectId, ref: 'User' }, // empty when type is "student_department"
+    field: { type: String, enum: CONDITION_FIELDS, required: true },
+    op: { type: String, enum: CONDITION_OPS, required: true },
+    values: { type: [Mixed], required: true },
+  },
+  { _id: false }
+);
+
+const conditionSchema = new mongoose.Schema(
+  {
+    match: { type: String, enum: CONDITION_MATCH_MODES, default: 'all' },
+    rules: { type: [conditionRuleSchema], default: [] },
+  },
+  { _id: false }
+);
+
+const workflowNodeSchema = new mongoose.Schema(
+  {
+    id: { type: String, required: true },
+    kind: { type: String, enum: NODE_KINDS, required: true },
+    office: { type: ObjectId, ref: 'User' }, // set only when kind is "office"
+    position: {
+      x: { type: Number, default: 0 },
+      y: { type: Number, default: 0 },
+    },
+  },
+  { _id: false }
+);
+
+const workflowEdgeSchema = new mongoose.Schema(
+  {
+    id: { type: String, required: true },
+    from: { type: String, required: true },
+    to: { type: String, required: true },
+    condition: { type: conditionSchema, default: null },
+  },
+  { _id: false }
+);
+
+const workflowGraphSchema = new mongoose.Schema(
+  {
+    nodes: { type: [workflowNodeSchema], default: [] },
+    edges: { type: [workflowEdgeSchema], default: [] },
   },
   { _id: false }
 );
@@ -35,7 +75,7 @@ const formSchema = new mongoose.Schema(
       departments: [{ type: ObjectId, ref: 'User' }],
       years: [Number],
     },
-    workflow: [stageSchema],
+    workflow: { type: workflowGraphSchema, required: true },
     allowMultiple: { type: Boolean, default: false },
     deadline: Date,
     status: { type: String, enum: ['open', 'closed'], default: 'open' },

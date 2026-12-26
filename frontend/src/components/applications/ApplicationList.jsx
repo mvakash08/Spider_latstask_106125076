@@ -9,7 +9,10 @@ export default function ApplicationList({ applications, showStudent = false, emp
   return (
     <ul className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
       {applications.map((a) => {
-        const stage = a.stages[a.currentStage];
+        const activeStages = (a.stages || []).filter((s) => s.status !== 'skipped');
+        const pendingStages = activeStages.filter((s) => s.status === 'pending');
+        const doneCount = activeStages.filter((s) => s.status === 'approved').length;
+        const waitingNames = pendingStages.map((s) => s.officeName).join(', ');
         return (
           <li key={a._id}>
             <Link to={`/applications/${a._id}`} className="flex flex-wrap items-center justify-between gap-2 p-4 hover:bg-slate-50">
@@ -18,7 +21,7 @@ export default function ApplicationList({ applications, showStudent = false, emp
                 <p className="text-sm text-slate-500">
                   {showStudent && a.student && `${a.student.name} (${a.student.loginId}) · `}
                   Submitted {formatDate(a.submittedAt)}
-                  {a.status === 'in_review' && ` · With ${stage.officeName} (step ${a.currentStage + 1} of ${a.stages.length})`}
+                  {a.status === 'in_review' && waitingNames && ` · With ${waitingNames} (${doneCount}/${activeStages.length} done)`}
                 </p>
               </div>
               <StatusBadge status={a.status} />

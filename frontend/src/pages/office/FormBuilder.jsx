@@ -1,5 +1,5 @@
-// Create or edit a form: questions, audience and workflow.
-import { useState } from 'react';
+// Create or edit a form: questions, audience, and interactive DAG workflow.
+import { useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../../api/client.js';
 import FieldEditor from '../../components/forms/FieldEditor.jsx';
@@ -8,6 +8,7 @@ import { Alert, Loadable, PageHeader } from '../../components/ui/Feedback.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
 import { useFetch } from '../../hooks/useFetch.js';
 import { YEARS } from '../../utils.js';
+import { validateWorkflowGraph } from '../../workflowGraph.js';
 import { draftFromForm, draftFromTemplate, draftToPayload, emptyDraft, newField } from './formDraft.js';
 
 // Loads what the builder needs, then renders it.
@@ -39,7 +40,7 @@ export default function FormBuilder() {
                     offices={offices}
                     templates={tplData.templates || []}
                     issuerId={user.id}
-                    initial={sourceId ? draftFromForm(data.form, user.id) : emptyDraft()}
+                    initial={sourceId ? draftFromForm(data.form, user.id) : emptyDraft(user.id)}
                   />
                 )
               }
@@ -74,9 +75,29 @@ function Builder({ id, offices, templates, issuerId, initial }) {
     if (tpl) setDraft(draftFromTemplate(tpl, issuerId));
   };
 
+  const officeNames = useMemo(() => new Map(offices.map((o) => [String(o.id), o.name])), [offices]);
+  const departmentNames = useMemo(
+    () => new Map(offices.filter((o) => o.officeType === 'department').map((d) => [String(d.id), d.name])),
+    [offices]
+  );
+
+  const workflowValidation = useMemo(
+    () =>
+      validateWorkflowGraph(draft.workflow, {
+        audience: { departments: draft.departments, years: draft.years },
+        officeNames,
+        departmentNames,
+      }),
+    [draft.workflow, draft.departments, draft.years, officeNames, departmentNames]
+  );
+
   const submit = async (event) => {
     event.preventDefault();
     setError('');
+    if (!workflowValidation.valid) {
+      setError(workflowValidation.errors[0]);
+      return;
+    }
     setBusy(true);
     try {
       const payload = draftToPayload(draft);
@@ -89,7 +110,7 @@ function Builder({ id, offices, templates, issuerId, initial }) {
   };
 
   return (
-    <form onSubmit={submit} className="max-w-3xl space-y-5">
+    <form onSubmit={submit} className="max-w-5xl space-y-5">
       <PageHeader title={id ? 'Edit form' : 'Create a form'} subtitle="Students see it as soon as you issue it." />
 
       {!id && templates.length > 0 && (
@@ -109,7 +130,7 @@ function Builder({ id, offices, templates, issuerId, initial }) {
             ))}
           </select>
           <p className="text-xs text-slate-500">
-            Pre-fills the essential fields and standard approval flow so formats stay uniform across offices. You can still edit any question below.
+            Includes standard linear NIT-T forms plus conditional/parallel DAG examples (Hostel Vacation, Workshop Approval, Core Lab Safety).
           </p>
         </section>
       )}
@@ -140,7 +161,7 @@ function Builder({ id, offices, templates, issuerId, initial }) {
 
       <section className="card">
         <h2 className="mb-1 font-semibold">3. Who can apply</h2>
-        <p className="mb-3 text-sm text-slate-500">Leave a group unticked to include everyone.</p>
+        <p className="mb-3 text-sm text-slate-500">Leave a group unticked to include everyone. Workflow validation checks every eligible cohort.</p>
         <p className="label">Departments</p>
         <div className="mb-3 flex flex-wrap gap-x-4 gap-y-1">
           {offices.filter((o) => o.officeType === 'department').map((d) => (
@@ -162,8 +183,14 @@ function Builder({ id, offices, templates, issuerId, initial }) {
       </section>
 
       <section className="card">
-        <h2 className="mb-3 font-semibold">4. Approval workflow</h2>
-        <WorkflowEditor stages={draft.stages} offices={offices} issuerId={issuerId} onChange={(stages) => set({ stages })} />
+        <h2 className="mb-3 font-semibold">4. Approval workflow (DAG builder)</h2>
+        <WorkflowEditor
+          workflow={draft.workflow}
+          offices={offices}
+          issuerId={issuerId}
+          validation={workflowValidation}
+          onChange={(workflow) => set({ workflow })}
+        />
       </section>
 
       <section className="card space-y-3">
@@ -179,7 +206,9 @@ function Builder({ id, offices, templates, issuerId, initial }) {
       </section>
 
       <Alert>{error}</Alert>
-      <button className="btn-primary" disabled={busy}>{id ? 'Save changes' : 'Issue form'}</button>
+      <button className="btn-primary" disabled={busy || !workflowValidation.valid}>
+        {id ? 'Save changes' : 'Issue form'}
+      </button>
     </form>
   );
 }

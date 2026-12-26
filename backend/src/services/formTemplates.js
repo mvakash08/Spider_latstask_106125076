@@ -1,6 +1,8 @@
-// Standard NIT-T form templates (distilled from official forms) used both for
-// initial seeding and as reusable templates in the office Form Builder.
+// Standard NIT-T form templates (Levels 1–2 linear forms + Level 3 conditional/parallel DAG forms).
+// Used both for initial startup seeding and as reusable templates in the office Form Builder.
 import crypto from 'node:crypto';
+import { END_NODE_ID, START_NODE_ID } from '../constants.js';
+import { computeLayout, linearToGraph } from './workflowGraph.js';
 
 const f = (label, type, extra = {}) => ({
   label,
@@ -196,7 +198,142 @@ export const FORM_TEMPLATES = [
       f('Annual Family Income Certificate / Self-Declaration', 'file'),
     ],
   },
+  // --- Level 3: Conditional & Parallel DAG Forms ---
+  {
+    id: 'hostel_vacation',
+    category: 'Hostel (Conditional DAG)',
+    issuerLoginId: 'hostel',
+    title: 'Hostel Vacation / Leave Form',
+    description:
+      'Conditional workflow example: first-year students require verification from their department before the Hostel Office, while Years 2–4 proceed directly to the Hostel Office.',
+    allowMultiple: true,
+    workflowGraph: {
+      nodes: [
+        { id: START_NODE_ID, kind: 'start' },
+        { id: 'n_dept', kind: 'student_department' },
+        { id: 'n_hostel', kind: 'office', loginId: 'hostel' },
+        { id: END_NODE_ID, kind: 'end' },
+      ],
+      edges: [
+        {
+          id: 'e_start_dept',
+          from: START_NODE_ID,
+          to: 'n_dept',
+          condition: { match: 'all', rules: [{ field: 'year', op: 'in', values: [1] }] },
+        },
+        { id: 'e_dept_hostel', from: 'n_dept', to: 'n_hostel', condition: null },
+        {
+          id: 'e_start_hostel',
+          from: START_NODE_ID,
+          to: 'n_hostel',
+          condition: { match: 'all', rules: [{ field: 'year', op: 'in', values: [2, 3, 4] }] },
+        },
+        { id: 'e_hostel_end', from: 'n_hostel', to: END_NODE_ID, condition: null },
+      ],
+    },
+    fields: [
+      f('Hostel Name & Room No.', 'short_text'),
+      f('Leaving Date', 'date'),
+      f('Expected Return Date', 'date'),
+      f('Destination Address', 'long_text'),
+      f('Parent / Guardian Contact Number', 'short_text'),
+      f('Reason for Vacation / Leave', 'long_text'),
+      f('Parent Consent Letter (optional)', 'file', { required: false }),
+    ],
+  },
+  {
+    id: 'event_workshop_approval',
+    category: 'Academic (Parallel DAG)',
+    issuerLoginId: 'academic',
+    title: 'Off-Campus Workshop & Late Event Approval',
+    description:
+      'Parallel DAG example: Department approves first. Then Dean (Students Welfare) reviews for all years while Years 1–2 also require Hostel Office clearance in parallel. Academic Office approves once all active branches finish.',
+    allowMultiple: true,
+    workflowGraph: {
+      nodes: [
+        { id: START_NODE_ID, kind: 'start' },
+        { id: 'n_dept', kind: 'student_department' },
+        { id: 'n_hostel', kind: 'office', loginId: 'hostel' },
+        { id: 'n_welfare', kind: 'office', loginId: 'welfare' },
+        { id: 'n_academic', kind: 'office', loginId: 'academic' },
+        { id: END_NODE_ID, kind: 'end' },
+      ],
+      edges: [
+        { id: 'e_start_dept', from: START_NODE_ID, to: 'n_dept', condition: null },
+        {
+          id: 'e_dept_hostel',
+          from: 'n_dept',
+          to: 'n_hostel',
+          condition: { match: 'all', rules: [{ field: 'year', op: 'in', values: [1, 2] }] },
+        },
+        { id: 'e_dept_welfare', from: 'n_dept', to: 'n_welfare', condition: null },
+        { id: 'e_hostel_acad', from: 'n_hostel', to: 'n_academic', condition: null },
+        { id: 'e_welfare_acad', from: 'n_welfare', to: 'n_academic', condition: null },
+        { id: 'e_acad_end', from: 'n_academic', to: END_NODE_ID, condition: null },
+      ],
+    },
+    fields: [
+      f('Event / Workshop Title', 'short_text'),
+      f('Organizer & Venue', 'short_text'),
+      f('From Date', 'date'),
+      f('To Date', 'date'),
+      f('Expected Return Time to Campus', 'short_text', { helpText: 'Example: 11:30 PM' }),
+      f('Faculty Advisor Name', 'short_text'),
+      f('Invitation / Registration Proof', 'file'),
+    ],
+  },
+  {
+    id: 'core_lab_safety_access',
+    category: 'Academic (Dept-Conditional DAG)',
+    issuerLoginId: 'academic',
+    title: 'Core Lab Equipment & Safety Access',
+    description:
+      'Department-conditional workflow: Civil, Chemical, MME, Mechanical, and Production students pass through an additional Dean (Students Welfare) safety clearance before Academic Office approval.',
+    allowMultiple: true,
+    workflowGraph: {
+      nodes: [
+        { id: START_NODE_ID, kind: 'start' },
+        { id: 'n_dept', kind: 'student_department' },
+        { id: 'n_welfare', kind: 'office', loginId: 'welfare' },
+        { id: 'n_academic', kind: 'office', loginId: 'academic' },
+        { id: END_NODE_ID, kind: 'end' },
+      ],
+      edges: [
+        { id: 'e_start_dept', from: START_NODE_ID, to: 'n_dept', condition: null },
+        {
+          id: 'e_dept_welfare',
+          from: 'n_dept',
+          to: 'n_welfare',
+          condition: {
+            match: 'all',
+            rules: [{ field: 'department', op: 'in', loginIds: ['civil', 'chem', 'mme', 'mech', 'prod'] }],
+          },
+        },
+        { id: 'e_welfare_acad', from: 'n_welfare', to: 'n_academic', condition: null },
+        {
+          id: 'e_dept_acad',
+          from: 'n_dept',
+          to: 'n_academic',
+          condition: {
+            match: 'all',
+            rules: [{ field: 'department', op: 'not_in', loginIds: ['civil', 'chem', 'mme', 'mech', 'prod'] }],
+          },
+        },
+        { id: 'e_acad_end', from: 'n_academic', to: END_NODE_ID, condition: null },
+      ],
+    },
+    fields: [
+      f('Laboratory Name & Building', 'short_text'),
+      f('Equipment / Facility Required', 'long_text'),
+      f('Access Window (Dates & Hours)', 'short_text', { helpText: 'Example: 10–15 Jan 2027, 6:00 PM – 9:00 PM' }),
+      f('Supervising Faculty Name', 'short_text'),
+      f('Safety Briefing Completed?', 'radio', { options: ['Yes', 'No'] }),
+      f('Faculty Endorsement Letter (optional)', 'file', { required: false }),
+    ],
+  },
 ];
+
+export const DAG_TEMPLATE_IDS = ['hostel_vacation', 'event_workshop_approval', 'core_lab_safety_access'];
 
 export function buildFormFields(templateFields) {
   return templateFields.map((field) => ({
@@ -209,11 +346,65 @@ export function buildFormFields(templateFields) {
   }));
 }
 
-export function resolveWorkflowIds(workflowLoginIds, officeByLoginId) {
-  return workflowLoginIds.map((entry) => {
-    if (entry === 'student_department') return { type: 'student_department' };
-    const office = officeByLoginId.get(entry);
-    if (!office) throw new Error(`Missing default office "${entry}" for form template.`);
-    return { type: 'office', office: office._id };
+function getOfficeRef(entry, officeByLoginId, idOnly) {
+  if (!entry) return null;
+  if (idOnly) return typeof entry === 'string' ? entry : String(entry);
+  return entry._id ?? entry;
+}
+
+export function resolveWorkflowIds(workflowLoginIds, officeByLoginId, { idOnly = false, allowMissing = false } = {}) {
+  return workflowLoginIds.flatMap((entry) => {
+    if (entry === 'student_department') return [{ type: 'student_department' }];
+    const office = getOfficeRef(officeByLoginId.get(entry), officeByLoginId, idOnly);
+    if (!office) {
+      if (allowMissing) return [];
+      throw new Error(`Missing default office "${entry}" for form template.`);
+    }
+    return [{ type: 'office', office }];
   });
+}
+
+// Resolves either a linear workflowLoginIds template or a Level 3 workflowGraph template into a DAG.
+export function resolveTemplateWorkflow(template, officeByLoginId, { idOnly = false } = {}) {
+  if (!template.workflowGraph) {
+    const stages = resolveWorkflowIds(template.workflowLoginIds || [], officeByLoginId, { idOnly, allowMissing: true });
+    return linearToGraph(stages);
+  }
+
+  const rawNodes = template.workflowGraph.nodes.flatMap((node) => {
+    if (node.kind === 'office') {
+      const ref = getOfficeRef(officeByLoginId.get(node.loginId), officeByLoginId, idOnly);
+      return ref ? [{ id: node.id, kind: 'office', office: ref }] : [];
+    }
+    return [{ id: node.id, kind: node.kind }];
+  });
+  const nodeIds = new Set(rawNodes.map((n) => n.id));
+
+  const rawEdges = template.workflowGraph.edges
+    .filter((edge) => nodeIds.has(edge.from) && nodeIds.has(edge.to))
+    .map((edge) => {
+      if (!edge.condition) return { id: edge.id, from: edge.from, to: edge.to, condition: null };
+      const rules = edge.condition.rules
+        .map((rule) => {
+          if (rule.field === 'year') {
+            return { field: 'year', op: rule.op, values: [...rule.values] };
+          }
+          const values = (rule.loginIds || [])
+            .map((loginId) => {
+              const entry = officeByLoginId.get(loginId);
+              return entry ? String(entry._id ?? entry) : null;
+            })
+            .filter(Boolean);
+          return values.length > 0 ? { field: 'department', op: rule.op, values } : null;
+        })
+        .filter(Boolean);
+      return {
+        id: edge.id,
+        from: edge.from,
+        to: edge.to,
+        condition: rules.length > 0 ? { match: edge.condition.match ?? 'all', rules } : null,
+      };
+    });
+
+  return { nodes: computeLayout(rawNodes, rawEdges), edges: rawEdges };
 }

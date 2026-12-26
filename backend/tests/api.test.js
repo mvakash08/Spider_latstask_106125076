@@ -46,10 +46,12 @@ function multipart(fields = {}, files = []) {
 
 const login = async (loginId, password = PASSWORD) => (await api('POST', '/auth/login', { json: { loginId, password } })).body.token;
 
-async function decide(token, applicationId, decision, { remarks = '', files = [] } = {}) {
+async function decide(token, applicationId, decision, { remarks = '', files = [], nodeId = '' } = {}) {
   const current = await api('GET', `/applications/${applicationId}`, { token });
   const version = String(current.body.application?.__v ?? 0);
-  return api('POST', `/applications/${applicationId}/decision`, { token, form: multipart({ decision, remarks, version }, files) });
+  const fields = { decision, remarks, version };
+  if (nodeId) fields.nodeId = nodeId;
+  return api('POST', `/applications/${applicationId}/decision`, { token, form: multipart(fields, files) });
 }
 
 before(async () => {
@@ -122,8 +124,9 @@ describe('accounts and roles', () => {
     assert.equal((await api('GET', '/forms/templates', { token: tokens.alice })).status, 403);
     const res = await api('GET', '/forms/templates', { token: tokens.scholarship });
     assert.equal(res.status, 200);
-    assert.equal(res.body.templates.length, 7);
+    assert.equal(res.body.templates.length, 10);
     assert.ok(res.body.templates.some((t) => t.id === 'exam_compensation'));
+    assert.ok(res.body.templates.some((t) => t.id === 'hostel_vacation' && t.isConditional));
   });
 
   test('role and token checks', async () => {
@@ -231,7 +234,7 @@ describe('forms, workflow and documents', () => {
     assert.equal(res.status, 200);
 
     const { application, documents } = (await api('GET', `/applications/${ids.application}`, { token: tokens.alice })).body;
-    assert.equal(application.currentStage, 1);
+    assert.equal(application.stages.find((s) => s.status === 'pending')?.officeName, 'Hostel Office');
     assert.equal(application.status, 'in_review');
     assert.equal(application.history.at(-1).previousAnswers[0].value, 'Bank loan');
     assert.equal(documents.filter((d) => d.superseded).length, 1);
@@ -269,7 +272,8 @@ describe('forms, workflow and documents', () => {
       json: { title: 'Room change', fields: [{ label: 'Reason', type: 'long_text', required: true }], workflow: [] },
     });
     const { _id, fields } = form.body.form;
-    assert.equal(form.body.form.workflow.length, 1);
+    assert.equal(form.body.form.workflow.nodes.length, 3); // start -> hostel -> end
+    assert.equal(form.body.form.workflow.edges.length, 2);
     const sent = await api('POST', `/forms/${_id}/applications`, {
       token: tokens.bob,
       form: multipart({ answers: JSON.stringify({ [fields[0].key]: 'Noise' }) }),
@@ -286,17 +290,188 @@ describe('forms, workflow and documents', () => {
   });
 });
 
+describe('Level 3 DAG workflows', () => {
+  test('invalid DAGs (cycle, stranded cohort) are rejected before publish', async () => {
+    const cycleRes = await api('POST', '/forms', {
+      token: tokens.hostel,
+      json: {
+        title: 'Cyclic Form',
+        fields: [{ label: 'Note', type: 'short_text', required: true }],
+        workflow: {
+          nodes: [
+            { id: 'start', kind: 'start' },
+            { id: 'n_h', kind: 'office', office: ids.hostel },
+            { id: 'n_s', kind: 'office', office: ids.scholarship },
+            { id: 'end', kind: 'end' },
+          ],
+          edges: [
+            { id: 'e1', from: 'start', to: 'n_h', condition: null },
+            { id: 'e2', from: 'n_h', to: 'n_s', condition: null },
+            { id: 'e3', from: 'n_s', to: 'n_h', condition: null },
+            { id: 'e4', from: 'n_s', to: 'end', condition: null },
+          ],
+        },
+      },
+    });
+    assert.equal(cycleRes.status, 400);
+    assert.match(cycleRes.body.message, /cycle/i);
+
+    const strandedRes = await api('POST', '/forms', {
+      token: tokens.hostel,
+      json: {
+        title: 'Missing Year 4',
+        fields: [{ label: 'Note', type: 'short_text', required: true }],
+        workflow: {
+          nodes: [
+            { id: 'start', kind: 'start' },
+            { id: 'n_dept', kind: 'student_department' },
+            { id: 'n_h', kind: 'office', office: ids.hostel },
+            { id: 'end', kind: 'end' },
+          ],
+          edges: [
+            { id: 'e1', from: 'start', to: 'n_dept', condition: { match: 'all', rules: [{ field: 'year', op: 'in', values: [1] }] } },
+            { id: 'e2', from: 'n_dept', to: 'n_h', condition: null },
+            { id: 'e3', from: 'start', to: 'n_h', condition: { match: 'all', rules: [{ field: 'year', op: 'in', values: [2, 3] }] } },
+            { id: 'e4', from: 'n_h', to: 'end', condition: null },
+          ],
+        },
+      },
+    });
+    assert.equal(strandedRes.status, 400);
+    assert.match(strandedRes.body.message, /Year 4/);
+  });
+
+  test('Hostel Vacation conditional routing skips department for Year 2 and hides it from CSE', async () => {
+    const formRes = await api('POST', '/forms', {
+      token: tokens.hostel,
+      json: {
+        title: 'Hostel Vacation',
+        fields: [{ label: 'Reason', type: 'short_text', required: true }],
+        allowMultiple: true,
+        workflow: {
+          nodes: [
+            { id: 'start', kind: 'start' },
+            { id: 'n_dept', kind: 'student_department' },
+            { id: 'n_h', kind: 'office', office: ids.hostel },
+            { id: 'end', kind: 'end' },
+          ],
+          edges: [
+            { id: 'e1', from: 'start', to: 'n_dept', condition: { match: 'all', rules: [{ field: 'year', op: 'in', values: [1] }] } },
+            { id: 'e2', from: 'n_dept', to: 'n_h', condition: null },
+            { id: 'e3', from: 'start', to: 'n_h', condition: { match: 'all', rules: [{ field: 'year', op: 'in', values: [2, 3, 4] }] } },
+            { id: 'e4', from: 'n_h', to: 'end', condition: null },
+          ],
+        },
+      },
+    });
+    assert.equal(formRes.status, 201);
+    ids.vacationForm = formRes.body.form._id;
+    const key = formRes.body.form.fields[0].key;
+
+    // Alice = Year 2 CSE -> skips dept, goes straight to Hostel!
+    const aliceSub = await api('POST', `/forms/${ids.vacationForm}/applications`, {
+      token: tokens.alice,
+      form: multipart({ answers: JSON.stringify({ [key]: 'Home visit' }) }),
+    });
+    assert.equal(aliceSub.status, 201);
+    assert.equal((await api('GET', `/applications/${aliceSub.body.id}`, { token: tokens.cse })).status, 404);
+    const aliceDetail = (await api('GET', `/applications/${aliceSub.body.id}`, { token: tokens.alice })).body;
+    assert.equal(aliceDetail.application.stages.find((s) => s.nodeId === 'n_dept').status, 'skipped');
+    assert.equal(aliceDetail.application.stages.find((s) => s.nodeId === 'n_h').status, 'pending');
+    assert.equal((await decide(tokens.hostel, aliceSub.body.id, 'approve', { nodeId: 'n_h' })).body.status, 'completed');
+
+    // Bob = Year 1 Civil -> goes Civil -> Hostel!
+    const bobSub = await api('POST', `/forms/${ids.vacationForm}/applications`, {
+      token: tokens.bob,
+      form: multipart({ answers: JSON.stringify({ [key]: 'Family trip' }) }),
+    });
+    assert.equal(bobSub.status, 201);
+    assert.equal((await decide(tokens.hostel, bobSub.body.id, 'approve', { nodeId: 'n_h' })).status, 403);
+    assert.equal((await decide(tokens.civil, bobSub.body.id, 'approve', { nodeId: 'n_dept' })).body.status, 'in_review');
+    assert.equal((await decide(tokens.hostel, bobSub.body.id, 'approve', { nodeId: 'n_h' })).body.status, 'completed');
+  });
+
+  test('parallel diamond fan-out + AND-join + stale approval conflict', async () => {
+    const formRes = await api('POST', '/forms', {
+      token: tokens.scholarship,
+      json: {
+        title: 'Parallel Clearance',
+        fields: [{ label: 'Note', type: 'short_text', required: true }],
+        allowMultiple: true,
+        workflow: {
+          nodes: [
+            { id: 'start', kind: 'start' },
+            { id: 'n_dept', kind: 'student_department' },
+            { id: 'n_hostel', kind: 'office', office: ids.hostel },
+            { id: 'n_civil', kind: 'office', office: ids.civil },
+            { id: 'n_final', kind: 'office', office: ids.scholarship },
+            { id: 'end', kind: 'end' },
+          ],
+          edges: [
+            { id: 'e1', from: 'start', to: 'n_dept', condition: null },
+            { id: 'e2', from: 'n_dept', to: 'n_hostel', condition: null },
+            { id: 'e3', from: 'n_dept', to: 'n_civil', condition: null },
+            { id: 'e4', from: 'n_hostel', to: 'n_final', condition: null },
+            { id: 'e5', from: 'n_civil', to: 'n_final', condition: null },
+            { id: 'e6', from: 'n_final', to: 'end', condition: null },
+          ],
+        },
+      },
+    });
+    assert.equal(formRes.status, 201);
+    ids.diamondForm = formRes.body.form._id;
+    const key = formRes.body.form.fields[0].key;
+
+    const sub = await api('POST', `/forms/${ids.diamondForm}/applications`, {
+      token: tokens.alice,
+      form: multipart({ answers: JSON.stringify({ [key]: 'Workshop' }) }),
+    });
+    const appId = sub.body.id;
+
+    // Dept approves -> BOTH Hostel and Civil become pending simultaneously!
+    await decide(tokens.cse, appId, 'approve', { nodeId: 'n_dept' });
+    const mid = (await api('GET', `/applications/${appId}`, { token: tokens.alice })).body.application;
+    assert.equal(mid.stages.find((s) => s.nodeId === 'n_hostel').status, 'pending');
+    assert.equal(mid.stages.find((s) => s.nodeId === 'n_civil').status, 'pending');
+    assert.equal(mid.stages.find((s) => s.nodeId === 'n_final').status, 'waiting');
+
+    // Hostel requests correction while Civil is pending; CSE stays approved.
+    await decide(tokens.hostel, appId, 'request_correction', { remarks: 'Clarify venue', nodeId: 'n_hostel' });
+    assert.equal((await decide(tokens.civil, appId, 'approve', { nodeId: 'n_civil' })).status, 403);
+    await api('PUT', `/applications/${appId}`, {
+      token: tokens.alice,
+      form: multipart({ answers: JSON.stringify({ [key]: 'Workshop at IITM' }) }),
+    });
+
+    // Simulate two parallel branches opening the same __v and approving at the same time.
+    const snap = (await api('GET', `/applications/${appId}`, { token: tokens.hostel })).body.application;
+    const staleVersion = String(snap.__v);
+    const [r1, r2] = await Promise.all([
+      api('POST', `/applications/${appId}/decision`, { token: tokens.hostel, form: multipart({ decision: 'approve', version: staleVersion, nodeId: 'n_hostel' }) }),
+      api('POST', `/applications/${appId}/decision`, { token: tokens.civil, form: multipart({ decision: 'approve', version: staleVersion, nodeId: 'n_civil' }) }),
+    ]);
+    assert.deepEqual([r1.status, r2.status].sort(), [200, 409]);
+
+    // The losing branch retries with fresh version and unlocks Scholarship!
+    if (r1.status === 409) await decide(tokens.hostel, appId, 'approve', { nodeId: 'n_hostel' });
+    if (r2.status === 409) await decide(tokens.civil, appId, 'approve', { nodeId: 'n_civil' });
+
+    const beforeFinal = (await api('GET', `/applications/${appId}`, { token: tokens.scholarship })).body;
+    assert.equal(beforeFinal.completeByNode.n_final, true);
+    assert.equal((await decide(tokens.scholarship, appId, 'approve', { nodeId: 'n_final' })).body.status, 'completed');
+  });
+});
+
 describe('analytics and account removal', () => {
   test('analytics reflect the stored applications', async () => {
     const { body } = await api('GET', '/analytics', { token: tokens.admin });
-    assert.equal(body.totals.submitted, 2);
-    assert.equal(body.totals.completed, 1);
+    assert.equal(body.totals.submitted, 5);
+    assert.equal(body.totals.completed, 4);
     assert.equal(body.totals.rejected, 1);
-    assert.deepEqual(body.completedByForm, [{ name: 'Bonafide Certificate', count: 1 }]);
-    assert.equal(body.trend.at(-1).submitted, 2);
-    assert.equal(body.trend.at(-1).completed, 1);
+    assert.equal(body.trend.at(-1).submitted, 5);
+    assert.equal(body.trend.at(-1).completed, 4);
     const civil = await api('GET', '/analytics', { token: tokens.civil });
-    assert.equal(civil.body.totals.submitted, 0);
+    assert.equal(civil.body.totals.submitted, 2); // bob vacation + alice diamond
   });
 
   test('removal is blocked while in use, then disables login and tokens', async () => {
@@ -304,6 +479,8 @@ describe('analytics and account removal', () => {
     assert.equal(blocked.status, 409);
     await api('PATCH', `/forms/${ids.form}/settings`, { token: tokens.scholarship, json: { status: 'closed' } });
     await api('PATCH', `/forms/${ids.roomForm}/settings`, { token: tokens.hostel, json: { status: 'closed' } });
+    await api('PATCH', `/forms/${ids.vacationForm}/settings`, { token: tokens.hostel, json: { status: 'closed' } });
+    await api('PATCH', `/forms/${ids.diamondForm}/settings`, { token: tokens.scholarship, json: { status: 'closed' } });
     assert.equal((await api('DELETE', `/offices/${ids.hostel}`, { token: tokens.admin })).status, 200);
     assert.equal((await api('GET', '/forms', { token: tokens.hostel })).status, 401);
     assert.equal(await login('hostel'), undefined);

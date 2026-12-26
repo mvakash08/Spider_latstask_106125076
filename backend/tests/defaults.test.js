@@ -43,7 +43,7 @@ after(async () => {
   await fs.rm(uploadDir, { recursive: true, force: true });
 });
 
-test('startup bootstraps 9 departments, 4 offices, and 7 open predefined forms idempotently', async () => {
+test('startup bootstraps 9 departments, 4 offices, and 10 open predefined forms (incl. Level 3 DAGs) idempotently', async () => {
   const { Form } = await import('../src/models/Form.js');
   const { User } = await import('../src/models/User.js');
   const { ensureDefaults } = await import('../src/services/defaults.js');
@@ -53,7 +53,11 @@ test('startup bootstraps 9 departments, 4 offices, and 7 open predefined forms i
   const forms = await Form.find({});
   assert.equal(deptCount, 9);
   assert.equal(officeCount, 4);
-  assert.equal(forms.length, 7);
+  assert.equal(forms.length, 10);
+  assert.ok(forms.every((f) => f.workflow && Array.isArray(f.workflow.nodes) && Array.isArray(f.workflow.edges)));
+  assert.ok(forms.some((f) => f.title === 'Hostel Vacation / Leave Form'));
+  assert.ok(forms.some((f) => f.title === 'Off-Campus Workshop & Late Event Approval'));
+  assert.ok(forms.some((f) => f.title === 'Core Lab Equipment & Safety Access'));
 
   // Student signs up without picking department or year; 108124055 -> ECE, Year 3.
   const signup = await fetch(`${base}/auth/signup`, {
@@ -65,15 +69,38 @@ test('startup bootstraps 9 departments, 4 offices, and 7 open predefined forms i
   const { token, user } = await signup.json();
   assert.equal(user.department, 'Electronics and Communication Engineering');
   assert.equal(user.year, 3);
+  assert.ok(user.departmentId);
 
-  // Student sees all 7 predefined forms immediately.
+  // Student sees all 10 predefined forms immediately.
   const listRes = await fetch(`${base}/forms`, { headers: { Authorization: `Bearer ${token}` } });
   assert.equal(listRes.status, 200);
   const listBody = await listRes.json();
-  assert.equal(listBody.forms.length, 7);
+  assert.equal(listBody.forms.length, 10);
 
   // Deleting a form and re-running ensureDefaults does not restore it.
   await forms[0].deleteOne();
   await ensureDefaults();
-  assert.equal(await Form.countDocuments({}), 6);
+  assert.equal(await Form.countDocuments({}), 9);
+});
+
+test('migrates legacy array-based workflows to DAG format on startup', async () => {
+  const { Form } = await import('../src/models/Form.js');
+  const { User } = await import('../src/models/User.js');
+  const { ensureDefaults } = await import('../src/services/defaults.js');
+
+  const hostel = await User.findOne({ loginId: 'hostel' });
+  const inserted = await Form.collection.insertOne({
+    title: 'Legacy Linear Form',
+    issuer: hostel._id,
+    fields: [{ key: 'q_1', label: 'Note', type: 'short_text', required: true, options: [] }],
+    audience: { departments: [], years: [] },
+    workflow: [{ type: 'student_department' }, { type: 'office', office: hostel._id }],
+    allowMultiple: true,
+    status: 'open',
+  });
+  await ensureDefaults();
+  const migrated = await Form.findById(inserted.insertedId);
+  assert.ok(Array.isArray(migrated.workflow.nodes));
+  assert.equal(migrated.workflow.nodes.length, 4);
+  assert.equal(migrated.workflow.edges.length, 3);
 });

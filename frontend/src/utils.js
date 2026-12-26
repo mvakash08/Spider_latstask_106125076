@@ -32,6 +32,21 @@ export const formatSize = (bytes) =>
 
 export const formatAnswer = (value) => (Array.isArray(value) ? value.join(', ') : String(value ?? '')) || '—';
 
-// "Student's department → Hostel Office → ..." for a form's configured workflow.
-export const describeWorkflow = (workflow) =>
-  workflow.map((s) => (s.type === 'student_department' ? 'Your department' : s.office?.name ?? 'Office'));
+import { isGraphWorkflow, summarizeRouteForStudent } from './workflowGraph.js';
+
+// "Your department → (Hostel Office & Dean SW) → Academic Office" for a form's DAG workflow.
+export const describeWorkflow = (workflow, student = null) => {
+  if (isGraphWorkflow(workflow)) {
+    if (student) {
+      const steps = summarizeRouteForStudent(workflow, { year: student.year, department: student.departmentId });
+      if (steps.length > 0) return steps;
+    }
+    return workflow.nodes
+      .filter((n) => n.kind !== 'start' && n.kind !== 'end')
+      .map((n) => (n.kind === 'student_department' ? 'Your department' : n.office?.name ?? 'Office'));
+  }
+  return (workflow || []).map((s) => (s.type === 'student_department' ? 'Your department' : s.office?.name ?? 'Office'));
+};
+
+export const isConditionalWorkflow = (workflow) =>
+  isGraphWorkflow(workflow) && workflow.edges.some((e) => e.condition?.rules?.length > 0);

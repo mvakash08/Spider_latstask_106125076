@@ -65,10 +65,12 @@ export async function removeOffice(req, res) {
   const id = String(office._id);
 
   const unfinished = await Application.find({ status: { $in: [STATUS.IN_REVIEW, STATUS.CORRECTION] } })
-    .select('stages currentStage issuer')
+    .select('stages issuer')
     .lean();
   const waiting = unfinished.filter(
-    (a) => String(a.issuer) === id || a.stages.slice(a.currentStage).some((s) => String(s.office) === id)
+    (a) =>
+      String(a.issuer) === id ||
+      (a.stages || []).some((s) => String(s.office) === id && ['pending', 'waiting', 'correction_requested'].includes(s.status))
   ).length;
   if (waiting) throw conflict(`Cannot remove: ${waiting} unfinished application(s) still depend on this account.`);
 
@@ -76,7 +78,7 @@ export async function removeOffice(req, res) {
     status: 'open',
     $and: [
       { $or: [{ deadline: null }, { deadline: { $gt: new Date() } }] },
-      { $or: [{ issuer: office._id }, { 'workflow.office': office._id }] },
+      { $or: [{ issuer: office._id }, { 'workflow.nodes.office': office._id }] },
     ],
   });
   if (openForms) throw conflict(`Cannot remove: ${openForms} open form(s) use this account. Close them first.`);

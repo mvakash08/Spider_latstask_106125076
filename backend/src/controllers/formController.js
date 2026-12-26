@@ -4,12 +4,29 @@ import { Application } from '../models/Application.js';
 import { Form } from '../models/Form.js';
 import { User } from '../models/User.js';
 import { isFormAcceptingSubmissions, isStudentEligible } from '../services/access.js';
-import { FORM_TEMPLATES } from '../services/formTemplates.js';
+import { FORM_TEMPLATES, resolveTemplateWorkflow } from '../services/formTemplates.js';
 import { parseDeadline, parseForm } from '../services/formValidation.js';
+import { annotateEdges, normalizeWorkflowToGraph } from '../services/workflowGraph.js';
 import { badRequest, conflict, notFound } from '../utils/httpError.js';
 import { objectId } from '../utils/input.js';
 
-const withNames = (query) => query.populate('issuer', 'name').populate('workflow.office', 'name');
+const withNames = (query) => query.populate('issuer', 'name').populate('workflow.nodes.office', 'name');
+
+async function departmentNameMap() {
+  const depts = await User.find({ role: ROLES.OFFICE, officeType: 'department' }).select('_id name').lean();
+  return new Map(depts.map((d) => [String(d._id), d.name]));
+}
+
+function attachAnnotatedWorkflow(formObj, deptNames) {
+  const graph = normalizeWorkflowToGraph(formObj.workflow, formObj.issuer?._id ?? formObj.issuer);
+  return {
+    ...formObj,
+    workflow: {
+      nodes: graph.nodes,
+      edges: annotateEdges(graph.edges, deptNames),
+    },
+  };
+}
 
 // An office may only touch its own forms. Others get "not found" so IDs reveal nothing.
 async function findOwnForm(req) {
@@ -19,19 +36,26 @@ async function findOwnForm(req) {
 }
 
 export async function listTemplates(req, res) {
-  const offices = await User.find({ role: ROLES.OFFICE, isActive: true }).select('_id loginId').lean();
+  const offices = await User.find({ role: ROLES.OFFICE, isActive: true }).select('_id loginId officeType name').lean();
   const byLoginId = new Map(offices.map((o) => [o.loginId, String(o._id)]));
-  const templates = FORM_TEMPLATES.map((tpl) => ({
-    id: tpl.id,
-    category: tpl.category,
-    title: tpl.title,
-    description: tpl.description,
-    allowMultiple: tpl.allowMultiple,
-    fields: tpl.fields,
-    workflow: tpl.workflowLoginIds
-      .map((entry) => (entry === 'student_department' ? entry : byLoginId.get(entry)))
-      .filter(Boolean),
-  }));
+  const deptNames = new Map(offices.filter((o) => o.officeType === 'department').map((o) => [String(o._id), o.name]));
+
+  const templates = FORM_TEMPLATES.map((tpl) => {
+    const workflow = resolveTemplateWorkflow(tpl, byLoginId, { idOnly: true });
+    return {
+      id: tpl.id,
+      category: tpl.category,
+      title: tpl.title,
+      description: tpl.description,
+      allowMultiple: tpl.allowMultiple,
+      isConditional: Boolean(tpl.workflowGraph),
+      fields: tpl.fields,
+      workflow: {
+        nodes: workflow.nodes,
+        edges: annotateEdges(workflow.edges, deptNames),
+      },
+    };
+  });
   res.json({ templates });
 }
 
@@ -47,14 +71,20 @@ export async function listForms(req, res) {
   }
 
   // Student: open forms whose audience includes them.
-  const forms = await withNames(Form.find({ status: 'open' }).sort('-createdAt'));
-  const mine = await Application.find({ student: req.user._id }).select('form activeKey').lean();
+  const [forms, mine, deptNames] = await Promise.all([
+    withNames(Form.find({ status: 'open' }).sort('-createdAt')),
+    Application.find({ student: req.user._id }).select('form activeKey').lean(),
+    departmentNameMap(),
+  ]);
   const active = new Set(mine.filter((a) => a.activeKey).map((a) => String(a.form)));
 
   res.json({
     forms: forms
       .filter((f) => isFormAcceptingSubmissions(f) && isStudentEligible(f, req.user))
-      .map((f) => ({ ...f.toObject(), hasActiveApplication: active.has(String(f._id)) })),
+      .map((f) => ({
+        ...attachAnnotatedWorkflow(f.toObject(), deptNames),
+        hasActiveApplication: active.has(String(f._id)),
+      })),
   });
 }
 
@@ -68,8 +98,15 @@ export async function getForm(req, res) {
       : isStudentEligible(form, req.user) && isFormAcceptingSubmissions(form));
   if (!allowed) throw notFound('Form');
 
-  const hasSubmissions = isOffice && Boolean(await Application.exists({ form: form._id }));
-  res.json({ form: form.toObject(), hasSubmissions });
+  const [hasSubmissions, deptNames] = await Promise.all([
+    isOffice ? Application.exists({ form: form._id }) : Promise.resolve(false),
+    departmentNameMap(),
+  ]);
+  res.json({
+    form: attachAnnotatedWorkflow(form.toObject(), deptNames),
+    hasSubmissions: Boolean(hasSubmissions),
+    departmentNames: Object.fromEntries(deptNames),
+  });
 }
 
 export async function createForm(req, res) {
@@ -113,7 +150,7 @@ export async function deleteForm(req, res) {
 export async function listFormApplications(req, res) {
   const form = await findOwnForm(req);
   const applications = await Application.find({ form: form._id })
-    .select('formTitle status stages currentStage submittedAt student')
+    .select('formTitle status stages edges submittedAt student')
     .populate('student', 'name loginId year')
     .sort('-submittedAt');
   res.json({ form, applications });

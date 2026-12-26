@@ -1,4 +1,4 @@
-// One application: answers, documents, progress, history, and role-specific actions.
+// One application: answers, documents, DAG progress tracker, history, and role-specific actions.
 import { useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { api } from '../../api/client.js';
@@ -53,9 +53,13 @@ export default function ApplicationDetail() {
 
   return (
     <Loadable state={state}>
-      {({ application, documents, fields, canDecide }) => {
+      {({ application, documents, fields, canDecide, decidableNodeIds = [], completeByNode = {} }) => {
         const isStudent = user.role === 'student';
-        const stage = application.stages[application.currentStage];
+        const correctionStages = application.stages.filter((s) => s.status === 'correction_requested');
+        const rejectedStage = application.stages.find((s) => s.status === 'rejected');
+        const finalStage = application.stages
+          .filter((s) => s.status === 'approved' && s.decidedAt)
+          .sort((a, b) => new Date(b.decidedAt) - new Date(a.decidedAt))[0];
         const needsCorrection = isStudent && application.status === 'correction_requested';
         const outcome = documents.filter((d) => d.kind === 'outcome');
         const submitted = documents.filter((d) => d.kind === 'submission');
@@ -69,23 +73,25 @@ export default function ApplicationDetail() {
               <StatusBadge status={application.status} />
             </PageHeader>
 
-            {needsCorrection && (
-              <Alert type="info">
-                <b>{stage.officeName} asked for a correction:</b> {stage.remarks}
-              </Alert>
-            )}
+            {needsCorrection &&
+              correctionStages.map((st, idx) => (
+                <Alert key={st.nodeId || idx} type="info">
+                  <b>{st.officeName} asked for a correction:</b> {st.remarks}
+                </Alert>
+              ))}
             {application.status === 'completed' && (
               <Alert type="success">
-                Completed on {formatDateTime(application.completedAt)}.{stage.remarks && ` Final remarks: ${stage.remarks}`}
+                Completed on {formatDateTime(application.completedAt)}.
+                {finalStage?.remarks && ` Final remarks: ${finalStage.remarks}`}
               </Alert>
             )}
-            {application.status === 'rejected' && (
+            {application.status === 'rejected' && rejectedStage && (
               <Alert>
-                Rejected by {stage.officeName}: {stage.remarks}
+                Rejected by {rejectedStage.officeName}: {rejectedStage.remarks}
               </Alert>
             )}
 
-            <div className="grid items-start gap-5 lg:grid-cols-[1fr_20rem]">
+            <div className="grid items-start gap-5 lg:grid-cols-[1fr_24rem]">
               <div className="space-y-5">
                 {outcome.length > 0 && (
                   <section className="card">
@@ -149,13 +155,25 @@ export default function ApplicationDetail() {
                   </>
                 )}
 
-                {canDecide && <DecisionPanel key={application.__v} application={application} onDone={state.reload} />}
+                {canDecide && (
+                  <DecisionPanel
+                    key={`${application.__v}:${decidableNodeIds.join(',')}`}
+                    application={application}
+                    decidableNodeIds={decidableNodeIds}
+                    completeByNode={completeByNode}
+                    onDone={state.reload}
+                  />
+                )}
               </div>
 
               <aside className="space-y-5">
                 <section className="card">
                   <h2 className="mb-3 font-semibold">Progress</h2>
-                  <ProgressTracker stages={application.stages} />
+                  <ProgressTracker
+                    stages={application.stages}
+                    edges={application.edges || []}
+                    applicationStatus={application.status}
+                  />
                 </section>
                 {isStudent ? (
                   <CollapsibleSection title="History" summary={`${application.history.length} update(s)`}>

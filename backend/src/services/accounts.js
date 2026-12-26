@@ -19,6 +19,7 @@ export const publicUser = (user) => ({
   name: user.name,
   year: user.year,
   department: user.department?.name,
+  departmentId: user.department?._id ? String(user.department._id) : undefined,
   officeType: user.officeType,
 });
 

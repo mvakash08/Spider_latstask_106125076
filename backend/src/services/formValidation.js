@@ -1,9 +1,10 @@
-// Validates the form definition sent by the form builder.
+// Validates the form definition sent by the form builder (supports both DAG and legacy linear input).
 import crypto from 'node:crypto';
-import { CHOICE_TYPES, FIELD_TYPES, ROLES, STAGE_TYPES, YEARS } from '../constants.js';
+import { CHOICE_TYPES, END_NODE_ID, FIELD_TYPES, ROLES, STAGE_TYPES, START_NODE_ID, YEARS } from '../constants.js';
 import { User } from '../models/User.js';
 import { badRequest } from '../utils/httpError.js';
 import { objectId, text } from '../utils/input.js';
+import { computeLayout, isGraphWorkflow, linearToGraph, validateWorkflowGraph } from './workflowGraph.js';
 
 const list = (value, label, max) => {
   if (!Array.isArray(value)) throw badRequest(`${label} must be a list.`);
@@ -58,29 +59,91 @@ async function parseAudience(input = {}) {
   return { departments, years };
 }
 
-// An empty list means direct processing: only the issuing office.
-async function parseWorkflow(input, issuer) {
-  const stages = list(input ?? [], 'Workflow', 10).map((stage) => {
-    if (!STAGE_TYPES.includes(stage?.type)) throw badRequest('Unknown workflow stage type.');
-    return stage.type === 'office' ? { type: 'office', office: objectId(stage.office, 'workflow office') } : { type: stage.type };
+function sanitizePosition(pos) {
+  if (!pos || typeof pos !== 'object') return undefined;
+  const x = Number(pos.x);
+  const y = Number(pos.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return undefined;
+  return { x: Math.round(x), y: Math.round(y) };
+}
+
+// Accepts either a DAG { nodes, edges } or a legacy linear stage array (empty = direct processing).
+async function parseWorkflow(input, issuer, audience) {
+  let rawGraph;
+  if (isGraphWorkflow(input)) {
+    const nodes = input.nodes.map((node) => {
+      const kind = node?.kind;
+      const id = text(node?.id, 'Node ID', { max: 50 });
+      const position = sanitizePosition(node?.position);
+      if (kind === 'start' || kind === 'end' || kind === 'student_department') {
+        return { id, kind, ...(position ? { position } : {}) };
+      }
+      if (kind === 'office') {
+        return { id, kind, office: objectId(node?.office, 'workflow office'), ...(position ? { position } : {}) };
+      }
+      throw badRequest('Unknown workflow node kind.');
+    });
+    const edges = input.edges.map((edge) => ({
+      id: text(edge?.id, 'Edge ID', { max: 80 }),
+      from: text(edge?.from, 'Edge source', { max: 50 }),
+      to: text(edge?.to, 'Edge target', { max: 50 }),
+      condition: edge?.condition ?? null,
+    }));
+    rawGraph = { nodes, edges };
+  } else {
+    const stages = list(input ?? [], 'Workflow', 15).map((stage) => {
+      if (!STAGE_TYPES.includes(stage?.type)) throw badRequest('Unknown workflow stage type.');
+      return stage.type === 'office'
+        ? { type: 'office', office: objectId(stage.office, 'workflow office') }
+        : { type: stage.type };
+    });
+    rawGraph = linearToGraph(stages.length === 0 ? [{ type: 'office', office: String(issuer._id) }] : stages);
+  }
+
+  const allOffices = await User.find({ role: ROLES.OFFICE, isActive: true }).select('_id name officeType').lean();
+  const activeOfficeIds = new Set(allOffices.map((o) => String(o._id)));
+  const activeDepartmentIds = new Set(allOffices.filter((o) => o.officeType === 'department').map((o) => String(o._id)));
+  const officeNames = new Map(allOffices.map((o) => [String(o._id), o.name]));
+  const departmentNames = new Map(allOffices.filter((o) => o.officeType === 'department').map((o) => [String(o._id), o.name]));
+
+  const validation = validateWorkflowGraph(rawGraph, {
+    audience,
+    activeOfficeIds,
+    activeDepartmentIds,
+    officeNames,
+    departmentNames,
   });
-  if (stages.length === 0) return [{ type: 'office', office: String(issuer._id) }];
+  if (!validation.valid) {
+    throw badRequest(validation.errors[0]);
+  }
 
-  const keys = stages.map((s) => s.office ?? s.type);
-  if (new Set(keys).size !== keys.length) throw badRequest('The same stage cannot appear twice in a workflow.');
-
-  const officeIds = stages.filter((s) => s.office).map((s) => s.office);
-  await assertActiveOffices(officeIds, {}, 'Every workflow stage must be an active department or office.');
-  return stages;
+  const hasPositions = rawGraph.nodes.every((n) => n.position && Number.isFinite(n.position.x) && Number.isFinite(n.position.y));
+  const laidOutNodes = hasPositions ? rawGraph.nodes : computeLayout(rawGraph.nodes, rawGraph.edges);
+  // Guarantee start/end ids remain canonical.
+  return {
+    nodes: laidOutNodes.map((n) => ({
+      id: n.kind === 'start' ? START_NODE_ID : n.kind === 'end' ? END_NODE_ID : n.id,
+      kind: n.kind,
+      ...(n.kind === 'office' ? { office: n.office } : {}),
+      position: n.position ?? { x: 0, y: 0 },
+    })),
+    edges: rawGraph.edges.map((e) => ({
+      id: e.id,
+      from: e.from,
+      to: e.to,
+      condition: e.condition && Array.isArray(e.condition.rules) && e.condition.rules.length > 0 ? e.condition : null,
+    })),
+  };
 }
 
 export async function parseForm(body, issuer) {
+  const audience = await parseAudience(body.audience);
   return {
     title: text(body.title, 'Title', { max: 150 }),
     description: text(body.description, 'Description', { max: 2000, optional: true }),
     fields: parseFields(body.fields),
-    audience: await parseAudience(body.audience),
-    workflow: await parseWorkflow(body.workflow, issuer),
+    audience,
+    workflow: await parseWorkflow(body.workflow, issuer, audience),
     allowMultiple: Boolean(body.allowMultiple),
     deadline: parseDeadline(body.deadline),
   };
